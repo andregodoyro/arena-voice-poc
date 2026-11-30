@@ -6,7 +6,11 @@ for %%I in ("%REPO_ROOT%") do set "REPO_ROOT=%%~fI"
 set "ENV_FILE=%REPO_ROOT%\.env"
 set "RUNTIME_DIR=%TEMP%\arena-voice-runtime"
 set "OPEN_BROWSER=0"
-if /I "%~1"=="--open" set "OPEN_BROWSER=1"
+set "FORCE_LOCAL_MODE=0"
+for %%A in (%*) do (
+    if /I "%%~A"=="--open" set "OPEN_BROWSER=1"
+    if /I "%%~A"=="--local" set "FORCE_LOCAL_MODE=1"
+)
 
 if not exist "%RUNTIME_DIR%" mkdir "%RUNTIME_DIR%"
 
@@ -28,6 +32,10 @@ if exist "%ENV_FILE%" (
         )
     )
 )
+
+if "%FORCE_LOCAL_MODE%"=="1" set "ARENA_SHOW_MODE=local"
+if not defined ARENA_SHOW_MODE set "ARENA_SHOW_MODE=cloud"
+echo [INFO] Modo de operacao: %ARENA_SHOW_MODE%
 
 rem 2. Descobrir executaveis
 call :ResolveTool DOTNET_CMD dotnet DOTNET_EXE "%REPO_ROOT%\devtools\portable\dotnet\dotnet.exe" "%REPO_ROOT%\..\devtools\portable\dotnet\dotnet.exe"
@@ -121,7 +129,7 @@ if "!BE_UP!"=="1" (
 ) else (
     if not defined ARENA_DEVICE_API_KEY set "ARENA_DEVICE_API_KEY=test-device-key"
     echo [INFO] Iniciando Backend em segundo plano...
-    start "ArenaVoice-Backend" /MIN cmd /c ""%DOTNET_CMD%" run --project "%REPO_ROOT%\backend\ArenaVoicePocBackend.csproj" > "%RUNTIME_DIR%\backend.log" 2>&1"
+    start "ArenaVoice-Backend" /MIN cmd /c ""%DOTNET_CMD%" run --project "%REPO_ROOT%\backend\ArenaVoicePocBackend.csproj" --no-restore > "%RUNTIME_DIR%\backend.log" 2>&1"
     echo 5000>"%RUNTIME_DIR%\backend.started"
     set /a BE_WAIT=0
     :WaitBeLoop
@@ -168,11 +176,21 @@ if "!FE_UP!"=="1" (
 
 echo.
 echo ============================================================================
-echo   ARENA VOICE POC INICIADA COM SUCESSO!
+echo   ARENA VOICE POC INICIADA COM SUCESSO! ^(Modo: %ARENA_SHOW_MODE%^)
 echo ============================================================================
 echo   Frontend (Palco / Cockpit): http://localhost:5173
 echo   Backend Health Check:       http://127.0.0.1:5000/health
+echo   Device / ShowMode Status:   http://127.0.0.1:5000/api/devices/status
 echo   SignalR Hub:                http://127.0.0.1:5000/hubs/arena-poc
+if /I "%ARENA_SHOW_MODE%"=="local" (
+    for /f "tokens=2 delims=:" %%I in ('ipconfig ^| findstr /R /C:"IPv4"') do (
+        for /f "tokens=* delims= " %%J in ("%%I") do (
+            echo   LAN URL Frontend:           http://%%J:5173
+            echo   LAN URL Backend ^(ESP32^):    http://%%J:5000
+        )
+    )
+    echo   mDNS Backend ^(ESP32^):       http://arena-voice.local:5000
+)
 echo   Logs em:                    %RUNTIME_DIR%
 echo   Para encerrar com seguranca: scripts\stop-arena.cmd
 echo ============================================================================

@@ -66,7 +66,7 @@ call :ReportTool "PostgreSQL pg_ctl" "%PG_CTL_CMD%" optional
 call :ReportTool "cURL (curl)" "%CURL_CMD%" required
 
 if defined GIT_CMD (
-    ""%GIT_CMD%"" -C "%REPO_ROOT%" rev-parse --abbrev-ref HEAD > "%TEMP%\arena_git.tmp" 2>nul
+    "%GIT_CMD%" -C "%REPO_ROOT%" rev-parse --abbrev-ref HEAD > "%TEMP%\arena_git.tmp" 2>nul
     if !ERRORLEVEL! equ 0 set /p GIT_BRANCH=<"%TEMP%\arena_git.tmp"
     del /q "%TEMP%\arena_git.tmp" 2>nul
     if defined GIT_BRANCH (
@@ -154,9 +154,11 @@ if defined PG_ISREADY_CMD (
                 set /p SND_COUNT=<"%TEMP%\arena_q.tmp"
                 "%PSQL_CMD%" -U postgres -h 127.0.0.1 -p 5432 -d arena_voice -tAc "SELECT count(*) FROM sound_event_mappings;" > "%TEMP%\arena_q.tmp" 2>nul
                 set /p MAP_COUNT=<"%TEMP%\arena_q.tmp"
+                "%PSQL_CMD%" -U postgres -h 127.0.0.1 -p 5432 -d arena_voice -tAc "SELECT count(*) FROM device_registrations;" > "%TEMP%\arena_q.tmp" 2>nul
+                set /p DEV_COUNT=<"%TEMP%\arena_q.tmp"
                 del /q "%TEMP%\arena_q.tmp" 2>nul
                 echo [INFO] Migrations EF aplicadas: !MIG_COUNT!
-                echo [INFO] Usuarios cadastrados: !USR_COUNT! ^| SoundLibrary: !SND_COUNT! ^| SoundMappings: !MAP_COUNT!
+                echo [INFO] Usuarios: !USR_COUNT! ^| SoundLibrary: !SND_COUNT! ^| SoundMappings: !MAP_COUNT! ^| ESP32 Devices: !DEV_COUNT!
             ) else (
                 echo [FAIL] PostgreSQL respondeu, mas nao foi possivel conectar ao banco 'arena_voice' com usuario postgres.
                 set /a FAIL_COUNT+=1
@@ -184,6 +186,13 @@ if "%BE_PORT_UP%"=="1" (
             echo [FAIL] Porta 5000 esta aberta, mas /health nao respondeu 200 OK.
             set /a FAIL_COUNT+=1
         )
+        "%CURL_CMD%" -fsS --max-time 3 http://127.0.0.1:5000/api/devices/status > "%TEMP%\arena_devstatus.tmp" 2>nul
+        if !ERRORLEVEL! equ 0 (
+            set /p DEV_STATUS_JSON=<"%TEMP%\arena_devstatus.tmp"
+            del /q "%TEMP%\arena_devstatus.tmp" 2>nul
+            echo [PASS] Device/ShowMode /api/devices/status: !DEV_STATUS_JSON!
+            set /a PASS_COUNT+=1
+        )
     )
 ) else (
     echo [INFO] Backend offline na porta 5000 ^(normal se a aplicacao nao foi iniciada^).
@@ -202,6 +211,35 @@ if "%FE_PORT_UP%"=="1" (
     )
 ) else (
     echo [INFO] Frontend offline na porta 5173 ^(normal se a aplicacao nao foi iniciada^).
+)
+
+echo.
+echo [6] REDE LAN, WI-FI ^& FIREWALL ^(LOCAL SHOW MODE^)
+echo ----------------------------------------------------------------------------
+if defined ARENA_SHOW_MODE (
+    echo [INFO] ARENA_SHOW_MODE=%ARENA_SHOW_MODE%
+) else (
+    echo [INFO] ARENA_SHOW_MODE=cloud ^(padrao; use --local no start-arena.cmd para modo LAN^)
+)
+for /f "tokens=2 delims=:" %%I in ('ipconfig ^| findstr /R /C:"IPv4"') do (
+    for /f "tokens=* delims= " %%J in ("%%I") do echo [INFO] Interface IPv4 LAN: %%J
+)
+netsh wlan show interfaces 2>nul | findstr /I /C:"SSID" /C:"State" /C:"Estado" /C:"Radio"
+netsh advfirewall firewall show rule name="Arena Voice Backend" >nul 2>&1
+if !ERRORLEVEL! equ 0 (
+    echo [PASS] Regra Firewall "Arena Voice Backend" ^(5000 TCP^) configurada.
+    set /a PASS_COUNT+=1
+) else (
+    echo [WARN] Regra Firewall "Arena Voice Backend" ^(5000 TCP^) nao encontrada ^(necessaria para ESP32 na LAN^).
+    set /a WARN_COUNT+=1
+)
+netsh advfirewall firewall show rule name="Arena Voice Frontend" >nul 2>&1
+if !ERRORLEVEL! equ 0 (
+    echo [PASS] Regra Firewall "Arena Voice Frontend" ^(5173 TCP^) configurada.
+    set /a PASS_COUNT+=1
+) else (
+    echo [WARN] Regra Firewall "Arena Voice Frontend" ^(5173 TCP^) nao encontrada.
+    set /a WARN_COUNT+=1
 )
 
 echo.
