@@ -1,6 +1,11 @@
-import React, { useRef, useEffect, useMemo } from 'react';
+import React, { Suspense, useRef, useEffect, useMemo } from 'react';
 import { Chair } from './Chair';
 import { HeroShowcaseWall } from './stage/HeroShowcaseWall';
+import { CrowdBleachers3D, preloadCrowdGLTF } from './stage/CrowdBleachers3D';
+import { CrowdBleachersFallback } from './stage/CrowdBleachersFallback';
+import { AudienceReactionsFX } from './stage/AudienceReactionsFX';
+import { SceneErrorBoundary } from './stage/SceneErrorBoundary';
+import { useAudienceDirector } from '../hooks/useAudienceDirector';
 import gsap from 'gsap';
 import * as THREE from 'three';
 
@@ -548,6 +553,34 @@ export function StudioScene({
   currentEvent = null,
 }) {
   const ambientLightRef = useRef();
+  const fxRef = useRef();
+
+  const crowdQuality = useMemo(() => {
+    if (typeof window === 'undefined') return 'full';
+    const param = new URLSearchParams(window.location.search).get('crowd');
+    if (param === 'off' || param === 'low') return param;
+    return 'full';
+  }, []);
+
+  useEffect(() => {
+    if (crowdQuality !== 'off') {
+      try {
+        preloadCrowdGLTF();
+      } catch {
+        // Fallback protegido pelo Suspense / ErrorBoundary
+      }
+    }
+  }, [crowdQuality]);
+
+  const audienceStateRef = useAudienceDirector({
+    pitchState,
+    onBurst: (evt) => {
+      if (!fxRef.current) return;
+      if (evt.kind === 'chair') fxRef.current.triggerChairBurst(evt.chairId);
+      else if (evt.kind === 'winner') fxRef.current.triggerWinnerBurst();
+      else if (evt.kind === 'reset') fxRef.current.clearAll();
+    },
+  });
 
   const primaryColor = branding?.primaryColor || '#ef233c';
   const secondaryColor = branding?.secondaryColor || '#d4a373'; // âmbar/bronze quente padrão
@@ -653,6 +686,26 @@ export function StudioScene({
           }}
         />
       ))}
+
+      {/* ── Fase 5E: Plateia 3D Animada & Reações Sincronizadas ──────────────── */}
+      <SceneErrorBoundary fallback={<CrowdBleachersFallback directorStateRef={audienceStateRef} />}>
+        {crowdQuality === 'off' ? (
+          <CrowdBleachersFallback directorStateRef={audienceStateRef} />
+        ) : (
+          <Suspense fallback={<CrowdBleachersFallback directorStateRef={audienceStateRef} />}>
+            <CrowdBleachers3D
+              directorStateRef={audienceStateRef}
+              qualityMode={crowdQuality}
+            />
+          </Suspense>
+        )}
+      </SceneErrorBoundary>
+
+      <AudienceReactionsFX
+        ref={fxRef}
+        primaryColor={primaryColor}
+        secondaryColor={secondaryColor}
+      />
     </>
   );
 }

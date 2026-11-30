@@ -19,6 +19,7 @@ export function useSignalR({
   onPitchStageChanged,
   onPitchTimerUpdated,
   onRoundArchived,
+  onAudioConfigUpdated,
   onReconnecting,
   onReconnected,
   onClose,
@@ -45,6 +46,7 @@ export function useSignalR({
     onPitchStageChanged,
     onPitchTimerUpdated,
     onRoundArchived,
+    onAudioConfigUpdated,
     onReconnecting,
     onReconnected,
     onClose,
@@ -59,6 +61,7 @@ export function useSignalR({
     onPitchStageChanged,
     onPitchTimerUpdated,
     onRoundArchived,
+    onAudioConfigUpdated,
     onReconnecting,
     onReconnected,
     onClose,
@@ -226,12 +229,27 @@ export function useSignalR({
       }
     });
 
+    // 10. Atualização de Configuração de Áudio (Fase 5D.3 / 5D.4)
+    connection.on('AudioConfigUpdated', (data) => {
+      console.log('[SignalR Evento] AudioConfigUpdated recebido:', data);
+      if (callbacksRef.current.onAudioConfigUpdated) {
+        callbacksRef.current.onAudioConfigUpdated(data);
+      }
+    });
+
     // 10. Atualização da Banca de Jurados do Evento (Milestone 3E: Judges & Jury)
     connection.on('EventJuryUpdated', (data) => {
       console.log('[SignalR Evento] EventJuryUpdated recebido para o evento:', data?.eventId);
       if (callbacksRef.current.onEventJuryUpdated) {
         callbacksRef.current.onEventJuryUpdated(data);
       }
+    });
+
+    // 11. Eventos de Dispositivos ESP32 (Local Show Mode — ADR-029)
+    ['DeviceRegistered', 'DeviceReady', 'DeviceHeartbeat', 'DeviceStatusChanged', 'DeviceDisconnected', 'DeviceStatusUpdated'].forEach((evtName) => {
+      connection.on(evtName, (data) => {
+        window.dispatchEvent(new CustomEvent('arena:device-event', { detail: { type: evtName, data } }));
+      });
     });
 
     // ── Iniciar Conexão ────────────────────────────────────────────────────

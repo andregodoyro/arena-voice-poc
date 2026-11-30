@@ -1,4 +1,4 @@
-﻿using ArenaVoicePocBackend.Configuration;
+using ArenaVoicePocBackend.Configuration;
 using ArenaVoicePocBackend.Domain;
 using ArenaVoicePocBackend.Domain.DTOs;
 using ArenaVoicePocBackend.Domain.Entities;
@@ -16,6 +16,7 @@ using System.Net.Sockets;
 using System.Text.RegularExpressions;
 using System.Threading.Channels;
 
+DotEnvLoader.LoadIfPresent();
 var builder = WebApplication.CreateBuilder(args);
 
 // Configuração de host e porta (permite sobrescrita por variáveis de ambiente)
@@ -39,6 +40,26 @@ var explicitOrigins = (rawAllowedOrigins ?? "https://arena-voice-poc.vercel.app"
     .Split(new[] { ',', ';' }, StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries)
     .ToHashSet(StringComparer.OrdinalIgnoreCase);
 
+var allowVercelPreview = string.Equals(Environment.GetEnvironmentVariable("CORS_ALLOW_VERCEL_PREVIEW"), "true", StringComparison.OrdinalIgnoreCase);
+var explicitAspNetEnvForCors = Environment.GetEnvironmentVariable("ASPNETCORE_ENVIRONMENT");
+var isStrictProductionForCors = string.Equals(explicitAspNetEnvForCors, "Production", StringComparison.OrdinalIgnoreCase)
+                             || !string.IsNullOrWhiteSpace(Environment.GetEnvironmentVariable("RENDER"));
+var showMode = (Environment.GetEnvironmentVariable("ARENA_SHOW_MODE") ?? "cloud").Trim().ToLowerInvariant();
+
+static bool IsLanOrigin(string origin)
+{
+    if (!Uri.TryCreate(origin, UriKind.Absolute, out var uri)) return false;
+    if (uri.Scheme != Uri.UriSchemeHttp && uri.Scheme != Uri.UriSchemeHttps) return false;
+    var host = uri.Host;
+    if (host.Equals("arena-voice.local", StringComparison.OrdinalIgnoreCase)) return true;
+    if (!IPAddress.TryParse(host, out var ip) || ip.AddressFamily != AddressFamily.InterNetwork) return false;
+    var bytes = ip.GetAddressBytes();
+    if (bytes[0] == 10) return true;
+    if (bytes[0] == 192 && bytes[1] == 168) return true;
+    if (bytes[0] == 172 && bytes[1] >= 16 && bytes[1] <= 31) return true;
+    return false;
+}
+
 builder.Services.AddCors(options =>
 {
     options.AddDefaultPolicy(policy =>
@@ -53,13 +74,19 @@ builder.Services.AddCors(options =>
             if (explicitOrigins.Any(allowed => trimmedOrigin.Equals(allowed.TrimEnd('/'), StringComparison.OrdinalIgnoreCase)))
                 return true;
 
-            // 2. Todos os deploys da Vercel (*.vercel.app)
-            if (trimmedOrigin.EndsWith(".vercel.app", StringComparison.OrdinalIgnoreCase))
+            // 2. Deploys preview da Vercel (*.vercel.app) apenas em non-Production ou se explicitamente habilitado
+            if ((!isStrictProductionForCors || allowVercelPreview) &&
+                trimmedOrigin.EndsWith(".vercel.app", StringComparison.OrdinalIgnoreCase))
                 return true;
 
-            // 3. Desenvolvimento local
-            if (trimmedOrigin.StartsWith("http://localhost", StringComparison.OrdinalIgnoreCase) ||
-                trimmedOrigin.StartsWith("http://127.0.0.1", StringComparison.OrdinalIgnoreCase))
+            // 3. Desenvolvimento local apenas em ambiente non-Production
+            if (!isStrictProductionForCors &&
+                (trimmedOrigin.StartsWith("http://localhost", StringComparison.OrdinalIgnoreCase) ||
+                 trimmedOrigin.StartsWith("http://127.0.0.1", StringComparison.OrdinalIgnoreCase)))
+                return true;
+
+            // 4. Local Show Mode (ARENA_SHOW_MODE=local): origens de rede LAN e arena-voice.local
+            if (showMode == "local" && IsLanOrigin(trimmedOrigin))
                 return true;
 
             return false;
@@ -119,7 +146,26 @@ var effectiveConnectionString = NormalizePostgresConnectionString(rawConnString)
 builder.Services.PostConfigure<ArenaPersistenceOptions>(opts =>
 {
     opts.ConnectionString = effectiveConnectionString;
+    if (!string.IsNullOrWhiteSpace(Environment.GetEnvironmentVariable("ARENA_STORAGE_ENGINE") ?? Environment.GetEnvironmentVariable("ARENA_STORAGE")))
+    {
+        opts.StorageEngine = Environment.GetEnvironmentVariable("ARENA_STORAGE_ENGINE") ?? Environment.GetEnvironmentVariable("ARENA_STORAGE")!;
+    }
 });
+
+// =========================================================================
+// AUTENTICAÇÃO JWT, RBAC & HARDWARE DEVICE AUTH (MILESTONE 5H)
+// =========================================================================
+builder.Services.AddArenaAuthenticationAndAuthorization(builder.Configuration);
+
+// =========================================================================
+// ADMIN USER SERVICE — PAINEL ADMINISTRATIVO DE USUÁRIOS (MILESTONE 5I)
+// =========================================================================
+builder.Services.AddScoped<IAdminUserService, AdminUserService>();
+builder.Services.AddScoped<ISoundLibraryService, SoundLibraryService>();
+builder.Services.AddScoped<IDeviceRegistryService, DeviceRegistryService>();
+builder.Services.AddHostedService<DeviceOfflineMonitorService>();
+builder.Services.AddSingleton<MdnsAdvertiserService>();
+builder.Services.AddHostedService(sp => sp.GetRequiredService<MdnsAdvertiserService>());
 var storageEngineEnv = Environment.GetEnvironmentVariable("ARENA_STORAGE_ENGINE") ?? Environment.GetEnvironmentVariable("ARENA_STORAGE");
 var effectiveStorageEngine = !string.IsNullOrWhiteSpace(storageEngineEnv)
     ? storageEngineEnv
@@ -184,13 +230,166 @@ else
 
 var app = builder.Build();
 
+// Guarda de Segurança de Startup em Produção explícita (Render / Docker / ASPNETCORE_ENVIRONMENT=Production)
+var explicitAspNetEnv = Environment.GetEnvironmentVariable("ASPNETCORE_ENVIRONMENT");
+var isStrictProduction = string.Equals(explicitAspNetEnv, "Production", StringComparison.OrdinalIgnoreCase)
+                      || !string.IsNullOrWhiteSpace(Environment.GetEnvironmentVariable("RENDER"));
+
+if (isStrictProduction)
+{
+    var authOpts = app.Services.GetRequiredService<Microsoft.Extensions.Options.IOptions<AuthOptions>>().Value;
+    if (AuthService.IsUsingFallbackJwtSecret(authOpts))
+    {
+        throw new InvalidOperationException(
+            "ERRO DE SEGURANÇA: JWT_SECRET não configurada ou utilizando fallback inseguro em ambiente de Produção. Defina JWT_SECRET com >= 32 caracteres.");
+    }
+
+    var adminPassEnv = Environment.GetEnvironmentVariable("ARENA_ADMIN_PASSWORD");
+    if (string.IsNullOrWhiteSpace(adminPassEnv) && authOpts.SeedAdminPassword == "ArenaAdmin@2026")
+    {
+        throw new InvalidOperationException(
+            "ERRO DE SEGURANÇA: ARENA_ADMIN_PASSWORD utilizando senha padrão de POC em ambiente de Produção. Defina ARENA_ADMIN_PASSWORD via variável de ambiente.");
+    }
+
+    app.UseExceptionHandler(errApp =>
+    {
+        errApp.Run(async context =>
+        {
+            context.Response.StatusCode = StatusCodes.Status500InternalServerError;
+            context.Response.ContentType = "application/json";
+            await context.Response.WriteAsJsonAsync(new { error = "Erro interno no servidor." });
+        });
+    });
+}
+
+// Security Headers básicos compatíveis com Three.js, Uploads e SignalR
+app.Use(async (context, next) =>
+{
+    context.Response.Headers.TryAdd("X-Content-Type-Options", "nosniff");
+    context.Response.Headers.TryAdd("X-Frame-Options", "SAMEORIGIN");
+    context.Response.Headers.TryAdd("Referrer-Policy", "strict-origin-when-cross-origin");
+    context.Response.Headers.TryAdd("Permissions-Policy", "camera=(), microphone=(), geolocation=()");
+    await next();
+});
+
 // Validação de inicialização e aplicação automática de migrações no boot
 var logger = app.Services.GetRequiredService<ILoggerFactory>().CreateLogger("DatabaseStartup");
 DatabaseStartupValidator.ValidateAndMigrate(app.Services, logger);
+await app.Services.GetRequiredService<IAuthService>().EnsureSeedUsersAsync();
+using (var seedScope = app.Services.CreateScope())
+{
+    await seedScope.ServiceProvider.GetRequiredService<ISoundLibraryService>().EnsureSeededAsync();
+}
 
 app.UseWebSockets();
 
 app.UseCors();
+app.UseAuthentication();
+app.UseAuthorization();
+
+// Endpoints de Autenticação JWT (/api/auth/login, /refresh, /logout, /me)
+app.MapArenaAuthEndpoints();
+app.MapSoundLibraryEndpoints();
+
+// =========================================================================
+// ENDPOINTS ADMINISTRATIVOS DE USUÁRIOS (MILESTONE 5I) — Restritos a Admin
+// =========================================================================
+
+// GET /api/admin/users — Lista todos os usuários
+app.MapGet("/api/admin/users", async (IAdminUserService adminSvc, HttpContext http) =>
+{
+    var users = await adminSvc.GetAllUsersAsync(http.RequestAborted);
+    return Results.Ok(users);
+}).RequireAuthorization(EndpointSecurityExtensions.PolicyAdminOnly);
+
+// GET /api/admin/users/{id} — Detalhes de um usuário
+app.MapGet("/api/admin/users/{id}", async (string id, IAdminUserService adminSvc, HttpContext http) =>
+{
+    var user = await adminSvc.GetUserByIdAsync(id, http.RequestAborted);
+    return user is not null
+        ? Results.Ok(user)
+        : Results.NotFound(new { error = "Usuário não encontrado.", id });
+}).RequireAuthorization(EndpointSecurityExtensions.PolicyAdminOnly);
+
+// POST /api/admin/users — Criar novo usuário
+app.MapPost("/api/admin/users", async (CreateUserDto dto, IAdminUserService adminSvc, HttpContext http) =>
+{
+    var actorId = http.User.FindFirst(System.Security.Claims.ClaimTypes.NameIdentifier)?.Value ?? "unknown";
+    var actorName = http.User.FindFirst(System.Security.Claims.ClaimTypes.Name)?.Value ?? "Admin";
+    var result = await adminSvc.CreateUserAsync(dto, actorId, actorName, http.RequestAborted);
+
+    if (!result.Success)
+    {
+        if (result.Conflict) return Results.Conflict(new { error = result.ErrorMessage });
+        return Results.BadRequest(new { error = result.ErrorMessage });
+    }
+
+    return Results.Created($"/api/admin/users/{result.User!.Id}", result.User);
+}).RequireAuthorization(EndpointSecurityExtensions.PolicyAdminOnly);
+
+// PUT /api/admin/users/{id} — Editar usuário
+app.MapPut("/api/admin/users/{id}", async (string id, UpdateUserDto dto, IAdminUserService adminSvc, HttpContext http) =>
+{
+    var actorId = http.User.FindFirst(System.Security.Claims.ClaimTypes.NameIdentifier)?.Value ?? "unknown";
+    var actorName = http.User.FindFirst(System.Security.Claims.ClaimTypes.Name)?.Value ?? "Admin";
+    var result = await adminSvc.UpdateUserAsync(id, dto, actorId, actorName, http.RequestAborted);
+
+    if (!result.Success)
+    {
+        if (result.NotFound) return Results.NotFound(new { error = result.ErrorMessage, id });
+        if (result.Conflict) return Results.Conflict(new { error = result.ErrorMessage });
+        return Results.BadRequest(new { error = result.ErrorMessage });
+    }
+
+    return Results.Ok(result.User);
+}).RequireAuthorization(EndpointSecurityExtensions.PolicyAdminOnly);
+
+// POST /api/admin/users/{id}/activate — Ativar conta
+app.MapPost("/api/admin/users/{id}/activate", async (string id, IAdminUserService adminSvc, HttpContext http) =>
+{
+    var actorId = http.User.FindFirst(System.Security.Claims.ClaimTypes.NameIdentifier)?.Value ?? "unknown";
+    var actorName = http.User.FindFirst(System.Security.Claims.ClaimTypes.Name)?.Value ?? "Admin";
+    var result = await adminSvc.ActivateUserAsync(id, actorId, actorName, http.RequestAborted);
+
+    if (!result.Success)
+        return result.NotFound
+            ? Results.NotFound(new { error = result.ErrorMessage, id })
+            : Results.BadRequest(new { error = result.ErrorMessage });
+
+    return Results.Ok(new { success = true, user = result.User });
+}).RequireAuthorization(EndpointSecurityExtensions.PolicyAdminOnly);
+
+// POST /api/admin/users/{id}/deactivate — Desativar conta
+app.MapPost("/api/admin/users/{id}/deactivate", async (string id, IAdminUserService adminSvc, HttpContext http) =>
+{
+    var actorId = http.User.FindFirst(System.Security.Claims.ClaimTypes.NameIdentifier)?.Value ?? "unknown";
+    var actorName = http.User.FindFirst(System.Security.Claims.ClaimTypes.Name)?.Value ?? "Admin";
+    var result = await adminSvc.DeactivateUserAsync(id, actorId, actorName, http.RequestAborted);
+
+    if (!result.Success)
+    {
+        if (result.NotFound) return Results.NotFound(new { error = result.ErrorMessage, id });
+        if (result.Forbidden) return Results.Forbid();
+        return Results.BadRequest(new { error = result.ErrorMessage });
+    }
+
+    return Results.Ok(new { success = true, user = result.User });
+}).RequireAuthorization(EndpointSecurityExtensions.PolicyAdminOnly);
+
+// POST /api/admin/users/{id}/reset-password — Redefinir senha
+app.MapPost("/api/admin/users/{id}/reset-password", async (string id, ResetPasswordDto dto, IAdminUserService adminSvc, HttpContext http) =>
+{
+    var actorId = http.User.FindFirst(System.Security.Claims.ClaimTypes.NameIdentifier)?.Value ?? "unknown";
+    var actorName = http.User.FindFirst(System.Security.Claims.ClaimTypes.Name)?.Value ?? "Admin";
+    var result = await adminSvc.ResetPasswordAsync(id, dto.NewPassword, actorId, actorName, http.RequestAborted);
+
+    if (!result.Success)
+        return result.NotFound
+            ? Results.NotFound(new { error = result.ErrorMessage, id })
+            : Results.BadRequest(new { error = result.ErrorMessage });
+
+    return Results.Ok(new { success = true, message = "Senha redefinida. Sessões anteriores foram invalidadas." });
+}).RequireAuthorization(EndpointSecurityExtensions.PolicyAdminOnly);
 
 // Health check para Render e monitoramento de proxies
 app.MapGet("/health", () => Results.Ok(new
@@ -199,6 +398,108 @@ app.MapGet("/health", () => Results.Ok(new
     timestamp = DateTimeOffset.UtcNow,
     environment = app.Environment.EnvironmentName
 }));
+
+// =========================================================================
+// DEVICE MANAGEMENT & LOCAL SHOW MODE (ADR-029)
+// =========================================================================
+
+// GET /api/devices/status — Status público do modo de operação e mDNS
+app.MapGet("/api/devices/status", (MdnsAdvertiserService mdns) =>
+{
+    return Results.Ok(new
+    {
+        showMode = showMode,
+        mdnsActive = mdns.IsActive,
+        mdnsHostname = "arena-voice.local",
+        mdnsService = "_arena-voice._tcp.local",
+        mdnsError = mdns.LastError,
+        timestamp = DateTimeOffset.UtcNow,
+        message = showMode == "local" ? "Local Show Mode ativo" : "Cloud Mode ativo"
+    });
+});
+
+// POST /api/devices/initialize — Handshake idempotente do ESP32
+app.MapPost("/api/devices/initialize", async (
+    DeviceInitializeDto dto,
+    HttpContext http,
+    IDeviceRegistryService deviceSvc,
+    IHubContext<ArenaPocHub> hubContext,
+    IAuthService authService) =>
+{
+    if (!EndpointSecurityExtensions.IsHardwareOrOperatorAuthorized(http, authService))
+        return Results.Unauthorized();
+
+    try
+    {
+        var ipAddress = http.Connection.RemoteIpAddress?.ToString() ?? "unknown";
+        var device = await deviceSvc.InitializeDeviceAsync(dto, ipAddress, http.RequestAborted);
+
+        var eventPayload = new
+        {
+            chairId = device.ChairId,
+            deviceTag = device.DeviceTag,
+            macAddress = device.MacAddress,
+            status = device.Status,
+            ipAddress = device.IpAddress,
+            rssiDbm = device.RssiDbm,
+            firmwareVersion = device.FirmwareVersion,
+            lastSeenAt = device.LastSeenAt,
+            timestamp = DateTimeOffset.UtcNow
+        };
+        await hubContext.Clients.All.SendAsync("DeviceRegistered", eventPayload);
+        await hubContext.Clients.All.SendAsync("DeviceReady", eventPayload);
+
+        return Results.Ok(new
+        {
+            status = "READY",
+            chairId = device.ChairId,
+            deviceId = device.Id,
+            message = $"Cadeira #{device.ChairId} registrada e pronta.",
+            serverTime = DateTimeOffset.UtcNow
+        });
+    }
+    catch (ArgumentException ex)
+    {
+        return Results.BadRequest(new { error = ex.Message });
+    }
+});
+
+// POST /api/devices/heartbeat — Heartbeat periódico do ESP32
+app.MapPost("/api/devices/heartbeat", async (
+    DeviceHeartbeatDto dto,
+    HttpContext http,
+    IDeviceRegistryService deviceSvc,
+    IHubContext<ArenaPocHub> hubContext,
+    IAuthService authService) =>
+{
+    if (!EndpointSecurityExtensions.IsHardwareOrOperatorAuthorized(http, authService))
+        return Results.Unauthorized();
+
+    var device = await deviceSvc.HeartbeatAsync(dto, http.RequestAborted);
+    if (device is null)
+        return Results.NotFound(new { error = "Dispositivo não registrado. Execute /api/devices/initialize primeiro." });
+
+    await hubContext.Clients.All.SendAsync("DeviceHeartbeat", new
+    {
+        chairId = device.ChairId,
+        deviceTag = device.DeviceTag,
+        macAddress = device.MacAddress,
+        status = device.Status,
+        rssiDbm = device.RssiDbm,
+        uptimeMs = device.UptimeMs,
+        lastSeenAt = device.LastSeenAt,
+        timestamp = DateTimeOffset.UtcNow
+    });
+
+    return Results.Ok(new { status = "OK", chairId = device.ChairId, serverTime = DateTimeOffset.UtcNow });
+});
+
+// GET /api/devices — Lista todos os dispositivos registrados (Operator/Admin only)
+app.MapGet("/api/devices", async (IDeviceRegistryService deviceSvc, HttpContext http) =>
+{
+    var devices = await deviceSvc.GetAllDevicesAsync(http.RequestAborted);
+    return Results.Ok(devices);
+}).RequireAuthorization(EndpointSecurityExtensions.PolicyOperatorOrAdmin);
 
 // Servir arquivos estáticos para uploads
 var configuredUploads = Environment.GetEnvironmentVariable("UPLOADS_DIR") ?? Environment.GetEnvironmentVariable("UPLOADS_PATH");
@@ -214,6 +515,7 @@ app.UseStaticFiles(new StaticFileOptions
     {
         ctx.Context.Response.Headers.Append("Access-Control-Allow-Origin", "*");
         ctx.Context.Response.Headers.Append("Cache-Control", "public, max-age=86400");
+        ctx.Context.Response.Headers.Append("X-Content-Type-Options", "nosniff");
     }
 });
 
@@ -221,8 +523,12 @@ app.UseStaticFiles(new StaticFileOptions
 // 1. ENDPOINTS PRINCIPAIS DE CADEIRA: LOCKOUT AUTORITATIVO & HARDWARE BRIDGE
 // Compatível com { "chairId": 1 } e também { "seatNumber": 1 }
 // =========================================================================
-app.MapPost("/api/chair-press", async (ChairPressRequest request, HttpContext http, IArenaProjectStore store, IHubContext<ArenaPocHub> hubContext) =>
+app.MapPost("/api/chair-press", async (ChairPressRequest request, HttpContext http, IArenaProjectStore store, IHubContext<ArenaPocHub> hubContext, IAuthService authService) =>
 {
+    if (!EndpointSecurityExtensions.IsHardwareOrOperatorAuthorized(http, authService))
+    {
+        return Results.Unauthorized();
+    }
     int id = request.GetEffectiveChairId();
     var clientIp = http.Connection.RemoteIpAddress?.ToString() ?? "desconhecido";
     var timestamp = DateTimeOffset.UtcNow;
@@ -290,8 +596,12 @@ app.MapPost("/api/chair-press", async (ChairPressRequest request, HttpContext ht
 });
 
 // Alias retrocompatível: POST /api/support
-app.MapPost("/api/support", async (ChairPressRequest request, HttpContext http, IArenaProjectStore store, IHubContext<ArenaPocHub> hubContext) =>
+app.MapPost("/api/support", async (ChairPressRequest request, HttpContext http, IArenaProjectStore store, IHubContext<ArenaPocHub> hubContext, IAuthService authService) =>
 {
+    if (!EndpointSecurityExtensions.IsHardwareOrOperatorAuthorized(http, authService))
+    {
+        return Results.Unauthorized();
+    }
     int id = request.GetEffectiveChairId();
     var clientIp = http.Connection.RemoteIpAddress?.ToString() ?? "desconhecido";
     var timestamp = DateTimeOffset.UtcNow;
@@ -367,7 +677,7 @@ app.MapPost("/api/reset", async (IArenaProjectStore store, IHubContext<ArenaPocH
     await hubContext.Clients.All.SendAsync("ChairsReset");
 
     return Results.Ok(new { message = "Todas as cadeiras foram resetadas.", chairs = store.GetChairStates() });
-});
+}).RequireAuthorization(EndpointSecurityExtensions.PolicyOperatorOrAdmin);
 
 // GET /api/status — Health check rápido
 app.MapGet("/api/status", () => Results.Ok(new
@@ -472,7 +782,7 @@ app.MapPut("/api/events/current", async (UpdateEventDto dto, IArenaProjectStore 
     }
 
     return Results.Ok(currentEvent);
-});
+}).RequireAuthorization(EndpointSecurityExtensions.PolicyOperatorOrAdmin);
 
 // GET /api/events — Lista todos os eventos com filtro opcional por status
 app.MapGet("/api/events", (IArenaProjectStore store, string? status) =>
@@ -496,7 +806,7 @@ app.MapGet("/api/events", (IArenaProjectStore store, string? status) =>
 
     var events = store.GetAllEvents(filter);
     return Results.Ok(events);
-});
+}).RequireAuthorization(EndpointSecurityExtensions.PolicyOperatorOrAdmin);
 
 // GET /api/events/{id} — Detalhes de um evento específico
 app.MapGet("/api/events/{id}", (string id, IArenaProjectStore store) =>
@@ -505,9 +815,18 @@ app.MapGet("/api/events/{id}", (string id, IArenaProjectStore store) =>
     return evt != null
         ? Results.Ok(evt)
         : Results.NotFound(new { error = "Evento não encontrado.", id });
-});
+}).RequireAuthorization(EndpointSecurityExtensions.PolicyOperatorOrAdmin);
 
 // POST /api/events — Cria novo evento
+// GET /api/events/{id}/results — Classificação oficial consolidada (Milestone 6A)
+app.MapGet("/api/events/{id}/results", (string id, IArenaProjectStore store) =>
+{
+    var results = store.GetEventResults(id);
+    return results is not null
+        ? Results.Ok(results)
+        : Results.NotFound(new { error = "Evento não encontrado.", id });
+});
+
 app.MapPost("/api/events", (CreateEventDto dto, IArenaProjectStore store) =>
 {
     if (string.IsNullOrWhiteSpace(dto.Title) || dto.Title.Trim().Length < 3 || dto.Title.Trim().Length > 150)
@@ -551,7 +870,7 @@ app.MapPost("/api/events", (CreateEventDto dto, IArenaProjectStore store) =>
 
     var created = store.AddEvent(newEvent);
     return Results.Created($"/api/events/{created.Id}", created);
-});
+}).RequireAuthorization(EndpointSecurityExtensions.PolicyOperatorOrAdmin);
 
 // PUT /api/events/{id} — Atualiza evento específico
 app.MapPut("/api/events/{id}", async (string id, UpdateEventDto dto, IArenaProjectStore store, IHubContext<ArenaPocHub> hubContext) =>
@@ -650,7 +969,7 @@ app.MapPut("/api/events/{id}", async (string id, UpdateEventDto dto, IArenaProje
     }
 
     return Results.Ok(evt);
-});
+}).RequireAuthorization(EndpointSecurityExtensions.PolicyOperatorOrAdmin);
 
 // POST /api/events/{id}/activate — Ativação atômica de evento
 app.MapPost("/api/events/{id}/activate", async (string id, IArenaProjectStore store, IHubContext<ArenaPocHub> hubContext) =>
@@ -674,7 +993,7 @@ app.MapPost("/api/events/{id}/activate", async (string id, IArenaProjectStore st
         activatedEvent = result.ActivatedEvent,
         previousEvent = result.PreviousEvent
     });
-});
+}).RequireAuthorization(EndpointSecurityExtensions.PolicyOperatorOrAdmin);
 
 // POST /api/events/{id}/finish — Encerra formalmente o evento
 app.MapPost("/api/events/{id}/finish", (string id, IArenaProjectStore store) =>
@@ -683,7 +1002,7 @@ app.MapPost("/api/events/{id}/finish", (string id, IArenaProjectStore store) =>
     return finished != null
         ? Results.Ok(new { success = true, finishedEvent = finished })
         : Results.NotFound(new { error = "Evento não encontrado.", id });
-});
+}).RequireAuthorization(EndpointSecurityExtensions.PolicyOperatorOrAdmin);
 
 // POST /api/events/{id}/archive — Arquiva evento inativo
 app.MapPost("/api/events/{id}/archive", (string id, IArenaProjectStore store) =>
@@ -699,7 +1018,7 @@ app.MapPost("/api/events/{id}/archive", (string id, IArenaProjectStore store) =>
     }
 
     return Results.Ok(new { success = true, archivedEvent = result.ArchivedEvent });
-});
+}).RequireAuthorization(EndpointSecurityExtensions.PolicyOperatorOrAdmin);
 
 // POST /api/events/{id}/duplicate — Duplica evento existente como Draft
 app.MapPost("/api/events/{id}/duplicate", (string id, IArenaProjectStore store) =>
@@ -711,7 +1030,7 @@ app.MapPost("/api/events/{id}/duplicate", (string id, IArenaProjectStore store) 
     }
 
     return Results.Created($"/api/events/{duplicated.Id}", duplicated);
-});
+}).RequireAuthorization(EndpointSecurityExtensions.PolicyOperatorOrAdmin);
 
 // =========================================================================
 // GESTÃO DE JURADOS & BANCA DO EVENTO (Milestone 3E)
@@ -722,7 +1041,7 @@ app.MapGet("/api/judges", (IArenaProjectStore store, bool? includeInactive) =>
 {
     var judges = store.GetAllJudges(includeInactive ?? false);
     return Results.Ok(judges);
-});
+}).RequireAuthorization(EndpointSecurityExtensions.PolicyOperatorOrAdmin);
 
 // GET /api/judges/{id} — Detalhes de um jurado específico
 app.MapGet("/api/judges/{id}", (string id, IArenaProjectStore store) =>
@@ -731,7 +1050,7 @@ app.MapGet("/api/judges/{id}", (string id, IArenaProjectStore store) =>
     return judge != null
         ? Results.Ok(judge)
         : Results.NotFound(new { error = "Jurado não encontrado.", id });
-});
+}).RequireAuthorization(EndpointSecurityExtensions.PolicyOperatorOrAdmin);
 
 // POST /api/judges — Cadastra novo jurado no catálogo
 app.MapPost("/api/judges", (CreateJudgeDto dto, IArenaProjectStore store) =>
@@ -768,7 +1087,7 @@ app.MapPost("/api/judges", (CreateJudgeDto dto, IArenaProjectStore store) =>
 
     var created = store.AddJudge(newJudge);
     return Results.Created($"/api/judges/{created.Id}", created);
-});
+}).RequireAuthorization(EndpointSecurityExtensions.PolicyOperatorOrAdmin);
 
 // PUT /api/judges/{id} — Atualiza dados cadastrais de um jurado
 app.MapPut("/api/judges/{id}", (string id, UpdateJudgeDto dto, IArenaProjectStore store) =>
@@ -828,7 +1147,7 @@ app.MapPut("/api/judges/{id}", (string id, UpdateJudgeDto dto, IArenaProjectStor
 
     store.UpdateJudge(existing);
     return Results.Ok(existing);
-});
+}).RequireAuthorization(EndpointSecurityExtensions.PolicyOperatorOrAdmin);
 
 // DELETE /api/judges/{id} — Remove jurado com proteção contra exclusão de membros da banca ativa
 app.MapDelete("/api/judges/{id}", (string id, IArenaProjectStore store) =>
@@ -844,7 +1163,7 @@ app.MapDelete("/api/judges/{id}", (string id, IArenaProjectStore store) =>
     }
 
     return Results.Ok(new { success = true, id, message = "Jurado removido com sucesso." });
-});
+}).RequireAuthorization(EndpointSecurityExtensions.PolicyOperatorOrAdmin);
 
 // GET /api/events/{id}/jury — Obtém a composição da banca do evento
 app.MapGet("/api/events/{id}/jury", (string id, IArenaProjectStore store) =>
@@ -886,7 +1205,7 @@ app.MapPut("/api/events/{id}/jury", async (string id, AssignEventJuryDto dto, IA
     }
 
     return Results.Ok(new EventJuryDto(id, result.Jury!.Select(j => new EventJuryMemberDto(j.ChairId, j.Judge!, j.AssignedAt)).ToList()));
-});
+}).RequireAuthorization(EndpointSecurityExtensions.PolicyOperatorOrAdmin);
 
 // GET /api/projects — Lista projetos do evento
 app.MapGet("/api/projects", (IArenaProjectStore store, string? eventId, bool? includeCompleted) =>
@@ -959,36 +1278,18 @@ app.MapPost("/api/projects", (CreateProjectDto dto, IArenaProjectStore store) =>
 
     var created = store.AddProject(project);
     return Results.Created($"/api/projects/{created.Id}", created);
-});
+}).RequireAuthorization(EndpointSecurityExtensions.PolicyOperatorOrAdmin);
 
-// POST /api/upload — Upload de ativos visuais e de vídeo do projeto (Phase 5C.2B / 5C.4)
+// POST /api/upload — Upload seguro de mídia e áudio (Phase 5C.2B / 5C.4 / 5H.4)
 app.MapPost("/api/upload", async (IFormFile? file, IWebHostEnvironment env) =>
 {
-    if (file == null || file.Length == 0)
+    var validation = await FileUploadValidator.ValidateAsync(file);
+    if (!validation.IsValid || file == null)
     {
-        return Results.BadRequest(new { error = "Nenhum arquivo enviado." });
+        return Results.BadRequest(new { error = validation.ErrorMessage ?? "Arquivo inválido." });
     }
-
-    // Imagens: até 20 MB | Vídeos: até 100 MB
-    var allowedImages = new[] { ".jpg", ".jpeg", ".png", ".webp", ".svg" };
-    var allowedVideos = new[] { ".mp4", ".webm" };
-    var allowedExtensions = allowedImages.Concat(allowedVideos).ToArray();
 
     var ext = Path.GetExtension(file.FileName).ToLowerInvariant();
-    if (!allowedExtensions.Contains(ext))
-    {
-        return Results.BadRequest(new { error = $"Formato '{ext}' não suportado. Formatos aceitos: JPG, JPEG, PNG, WEBP, SVG, MP4, WEBM." });
-    }
-
-    bool isVideo = allowedVideos.Contains(ext);
-    long maxBytes = isVideo ? 100L * 1024 * 1024 : 20L * 1024 * 1024;
-    string limitLabel = isVideo ? "100MB" : "20MB";
-
-    if (file.Length > maxBytes)
-    {
-        return Results.BadRequest(new { error = $"O arquivo excede o limite de {limitLabel} para {(isVideo ? "vídeos" : "imagens")}." });
-    }
-
     var safeFileName = $"{Guid.NewGuid():N}{ext}";
     var configuredUploads = Environment.GetEnvironmentVariable("UPLOADS_DIR") ?? Environment.GetEnvironmentVariable("UPLOADS_PATH");
     var targetDir = !string.IsNullOrWhiteSpace(configuredUploads)
@@ -1008,10 +1309,11 @@ app.MapPost("/api/upload", async (IFormFile? file, IWebHostEnvironment env) =>
         url = $"/uploads/{safeFileName}",
         fileName = file.FileName,
         safeFileName,
+        category = validation.Category,
         size = file.Length,
         contentType = file.ContentType
     });
-}).DisableAntiforgery();
+}).DisableAntiforgery().RequireAuthorization(EndpointSecurityExtensions.PolicyOperatorOrAdmin);
 
 // PUT /api/projects/{id} — Atualiza dados de um projeto existente
 app.MapPut("/api/projects/{id}", async (string id, UpdateProjectDto dto, IArenaProjectStore store, IHubContext<ArenaPocHub> hubContext) =>
@@ -1095,7 +1397,7 @@ app.MapPut("/api/projects/{id}", async (string id, UpdateProjectDto dto, IArenaP
     }
 
     return Results.Ok(reloadedAfterSave ?? project);
-});
+}).RequireAuthorization(EndpointSecurityExtensions.PolicyOperatorOrAdmin);
 
 // DELETE /api/projects/{id} — Remove um projeto
 app.MapDelete("/api/projects/{id}", (string id, IArenaProjectStore store) =>
@@ -1112,7 +1414,7 @@ app.MapDelete("/api/projects/{id}", (string id, IArenaProjectStore store) =>
     }
 
     return Results.Ok(new { message = "Projeto removido com sucesso.", id });
-});
+}).RequireAuthorization(EndpointSecurityExtensions.PolicyOperatorOrAdmin);
 
 // POST /api/projects/{id}/select — Seleciona projeto ativo
 app.MapPost("/api/projects/{id}/select", async (string id, IArenaProjectStore store, IHubContext<ArenaPocHub> hubContext) =>
@@ -1174,7 +1476,7 @@ app.MapPost("/api/projects/{id}/select", async (string id, IArenaProjectStore st
         previousProject = result.PreviousProject,
         activeContext = store.GetActiveContext()
     });
-});
+}).RequireAuthorization(EndpointSecurityExtensions.PolicyOperatorOrAdmin);
 
 // =========================================================================
 // 4. PITCH LIFECYCLE & TIMERS ENGINE (MILESTONE 3B & 3C)
@@ -1277,7 +1579,7 @@ app.MapPost("/api/pitch/transition", async (PitchTransitionDto dto, IArenaProjec
         allowedTransitions = state.AllowedTransitions,
         archivedRound = result.ArchivedRound != null ? RoundDto.FromEntity(result.ArchivedRound) : null
     });
-});
+}).RequireAuthorization(EndpointSecurityExtensions.PolicyOperatorOrAdmin);
 
 // POST /api/pitch/reset — Reseta cadeiras e retorna estágio para Waiting mantendo projeto
 app.MapPost("/api/pitch/reset", async (IArenaProjectStore store, IHubContext<ArenaPocHub> hubContext) =>
@@ -1316,7 +1618,7 @@ app.MapPost("/api/pitch/reset", async (IArenaProjectStore store, IHubContext<Are
         projectId = resetResult.ProjectId,
         chairs = store.GetChairStates()
     });
-});
+}).RequireAuthorization(EndpointSecurityExtensions.PolicyOperatorOrAdmin);
 
 // POST /api/pitch/timer/pause — Pausa o cronômetro do estágio ativo
 app.MapPost("/api/pitch/timer/pause", async (IArenaProjectStore store, IHubContext<ArenaPocHub> hubContext) =>
@@ -1352,7 +1654,7 @@ app.MapPost("/api/pitch/timer/pause", async (IArenaProjectStore store, IHubConte
         isExpired = state.IsExpired,
         isVotingAllowed = state.IsVotingAllowed
     });
-});
+}).RequireAuthorization(EndpointSecurityExtensions.PolicyOperatorOrAdmin);
 
 // POST /api/pitch/timer/resume — Retoma a contagem do estágio ativo
 app.MapPost("/api/pitch/timer/resume", async (IArenaProjectStore store, IHubContext<ArenaPocHub> hubContext) =>
@@ -1387,7 +1689,7 @@ app.MapPost("/api/pitch/timer/resume", async (IArenaProjectStore store, IHubCont
         isExpired = state.IsExpired,
         isVotingAllowed = state.IsVotingAllowed
     });
-});
+}).RequireAuthorization(EndpointSecurityExtensions.PolicyOperatorOrAdmin);
 
 // POST /api/pitch/timer/adjust — Ajusta a duração alocada da rodada (+30s, +60s, +120s)
 app.MapPost("/api/pitch/timer/adjust", async (AdjustPitchTimerDto dto, IArenaProjectStore store, IHubContext<ArenaPocHub> hubContext) =>
@@ -1428,7 +1730,7 @@ app.MapPost("/api/pitch/timer/adjust", async (AdjustPitchTimerDto dto, IArenaPro
         isExpired = state.IsExpired,
         isVotingAllowed = state.IsVotingAllowed
     });
-});
+}).RequireAuthorization(EndpointSecurityExtensions.PolicyOperatorOrAdmin);
 
 // =========================================================================
 // 5. ROUND HISTORY & RESULT ENGINE (MILESTONE 3D)
@@ -1481,7 +1783,7 @@ app.MapPost("/api/rounds/archive", async (IArenaProjectStore store, IHubContext<
     });
 
     return Results.Ok(dto);
-});
+}).RequireAuthorization(EndpointSecurityExtensions.PolicyOperatorOrAdmin);
 
 // =========================================================================
 // 6. AUDIT TRAIL — QUERY LAYER & TIMELINE (MILESTONE 4C.4)
@@ -1510,7 +1812,7 @@ app.MapGet("/api/audit", async (
 
     var result = await auditQuery.QueryAsync(filter, ct);
     return Results.Ok(result);
-});
+}).RequireAuthorization(EndpointSecurityExtensions.PolicyOperatorOrAdmin);
 
 // GET /api/audit/{id} — Consulta evento de auditoria por ID
 app.MapGet("/api/audit/{id:long}", async (long id, IAuditQueryService auditQuery, CancellationToken ct) =>
@@ -1519,7 +1821,7 @@ app.MapGet("/api/audit/{id:long}", async (long id, IAuditQueryService auditQuery
     return dto != null
         ? Results.Ok(dto)
         : Results.NotFound(new { error = "Evento de auditoria não encontrado.", id });
-});
+}).RequireAuthorization(EndpointSecurityExtensions.PolicyOperatorOrAdmin);
 
 // GET /api/audit/project/{projectId} — Histórico de auditoria por projeto
 app.MapGet("/api/audit/project/{projectId}", async (
@@ -1545,7 +1847,7 @@ app.MapGet("/api/audit/project/{projectId}", async (
 
     var result = await auditQuery.GetByProjectIdAsync(projectId, filter, ct);
     return Results.Ok(result);
-});
+}).RequireAuthorization(EndpointSecurityExtensions.PolicyOperatorOrAdmin);
 
 // GET /api/audit/event/{eventId} — Histórico de auditoria por evento (arena event)
 app.MapGet("/api/audit/event/{eventId}", async (
@@ -1571,7 +1873,7 @@ app.MapGet("/api/audit/event/{eventId}", async (
 
     var result = await auditQuery.GetByArenaEventIdAsync(eventId, filter, ct);
     return Results.Ok(result);
-});
+}).RequireAuthorization(EndpointSecurityExtensions.PolicyOperatorOrAdmin);
 
 // GET /api/audit/session — Timeline de sessão (checkpoints, session updates)
 app.MapGet("/api/audit/session", async (
@@ -1593,7 +1895,7 @@ app.MapGet("/api/audit/session", async (
 
     var result = await auditQuery.GetSessionTimelineAsync(filter, ct);
     return Results.Ok(result);
-});
+}).RequireAuthorization(EndpointSecurityExtensions.PolicyOperatorOrAdmin);
 
 // =========================================================================
 // 7. ENDPOINTS ADMINISTRATIVOS: BACKUP & DISASTER RECOVERY (MILESTONE 4D.1)
@@ -1639,14 +1941,14 @@ app.MapPost("/api/admin/backup", async (
         requestedAt = requestedAt,
         message = "Backup manual enfileirado com sucesso. Execução assíncrona iniciada."
     });
-});
+}).RequireAuthorization(EndpointSecurityExtensions.PolicyAdminOnly);
 
 // GET /api/admin/backups — Listagem dos backups disponíveis via Filesystem
 app.MapGet("/api/admin/backups", (IBackupOrchestrator orchestrator) =>
 {
     var backups = orchestrator.GetAvailableBackups();
     return Results.Ok(backups);
-});
+}).RequireAuthorization(EndpointSecurityExtensions.PolicyAdminOnly);
 
 // =========================================================================
 // 8. MAPEAMENTO DO HUB SIGNALR
@@ -1685,6 +1987,10 @@ try
     foreach (var ip in host.AddressList.Where(a => a.AddressFamily == AddressFamily.InterNetwork))
     {
         Console.WriteLine($"   -> IPv4: {ip}  (Use este IP no sketch do ESP32 se estiver no mesmo Wi-Fi)");
+        if (showMode == "local")
+        {
+            Console.WriteLine($"[LOCAL SHOW MODE] Arena Voice acessível em: http://{ip}:{port}");
+        }
     }
 }
 catch { }

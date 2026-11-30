@@ -6,8 +6,8 @@
 #include "LedController.h"
 
 // =============================================================================
-// ARENA VOICE — HTTP TRANSPORT (FW-01 / ADR-028)
-// Transporte REST Atômico com Política Fail-Fast Within Window (<= 1.000 ms)
+// ARENA VOICE — HTTP TRANSPORT (FW-01 / ADR-028 / ADR-029)
+// Transporte REST Atômico com Autenticação X-Device-Key e Fail-Fast (<= 1.000 ms)
 // =============================================================================
 
 enum TransportStatus {
@@ -15,6 +15,7 @@ enum TransportStatus {
     STATUS_LOCKOUT_409,         // Voto bloqueado pelo backend (VotingOpen ou timer pausado)
     STATUS_BAD_REQUEST_400,     // Payload inválido ou chairId fora de 1..5
     STATUS_SERVER_ERROR_500,    // Falha interna do servidor
+    STATUS_AUTH_FAILURE,        // HTTP 401/403 — X-Device-Key ausente ou inválida
     STATUS_NETWORK_FAILURE      // Timeout, conexão recusada ou link down
 };
 
@@ -39,6 +40,19 @@ public:
         _consecutiveFailures = 0;
     }
 
+    int sendPost(const String &url, const String &payload) {
+        HTTPClient http;
+        http.begin(url);
+        http.addHeader("Content-Type", "application/json");
+        http.setTimeout(_httpTimeoutMs);
+#ifdef DEVICE_API_KEY
+        http.addHeader("X-Device-Key", DEVICE_API_KEY);
+#endif
+        int code = http.POST(payload);
+        http.end();
+        return code;
+    }
+
     TransportStatus sendChairPress(const String &url, const String &payload, LedController &led) {
         unsigned long windowStartTime = millis();
         int attempt = 1;
@@ -61,7 +75,7 @@ public:
                 break;
             }
 
-            Serial.print("[Transport] Tentativa ");
+            Serial.print("[TRANSPORT] Tentativa ");
             Serial.print(attempt);
             Serial.print(" de ");
             Serial.print(maxAttempts);
@@ -70,13 +84,16 @@ public:
             HTTPClient http;
             http.begin(url);
             http.addHeader("Content-Type", "application/json");
+#ifdef DEVICE_API_KEY
+            http.addHeader("X-Device-Key", DEVICE_API_KEY);
+#endif
             http.setTimeout(_httpTimeoutMs);
 
             unsigned long startPost = millis();
             int httpCode = http.POST(payload);
             unsigned long durationMs = millis() - startPost;
 
-            Serial.print("[Transport] Codigo de Retorno HTTP: ");
+            Serial.print("[TRANSPORT] Codigo de Retorno HTTP: ");
             Serial.print(httpCode);
             Serial.print(" (duracao: ");
             Serial.print(durationMs);
@@ -134,7 +151,21 @@ public:
             }
 
             // -----------------------------------------------------------------
-            // CENÁRIO 4: Falha de Transporte / Timeout / Servidor Inacessível
+            // CENÁRIO 4: HTTP 401/403 — Falha de Autenticação X-Device-Key
+            // -----------------------------------------------------------------
+            if (httpCode == 401 || httpCode == 403) {
+                http.end();
+                _consecutiveFailures++;
+                led.triggerError();
+
+                Serial.println(">>> [AUTH FALHA] X-Device-Key rejeitada pelo backend (401/403).");
+                Serial.println("    Verifique DEVICE_API_KEY em config_secrets.h");
+                Serial.println("=============================================================");
+                return STATUS_AUTH_FAILURE;
+            }
+
+            // -----------------------------------------------------------------
+            // CENÁRIO 5: Falha de Transporte / Timeout / Servidor Inacessível
             // -----------------------------------------------------------------
             http.end();
             Serial.print(">>> [FALHA DE TRANSPORTE] Erro: ");
@@ -144,7 +175,7 @@ public:
 
             // Se ainda dentro da janela, aguarda backoff curto antes da próxima tentativa
             if (attempt <= maxAttempts && (millis() - windowStartTime + RETRY_BACKOFF_MS <= maxWindowMs)) {
-                delay(RETRY_BACKOFF_MS); // Backoff curto calibrado de retry
+                delay(RETRY_BACKOFF_MS);
             }
         }
 

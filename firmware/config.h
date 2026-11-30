@@ -76,7 +76,7 @@
 #define CHAIR_ID 1            // Identificador da cadeira: 1, 2, 3, 4 ou 5
 #endif
 
-#define FIRMWARE_VERSION "v0.5.0"
+#define FIRMWARE_VERSION "v0.6.0"
 #define HARDWARE_REVISION "DEV_KIT_V4_ARCADE"
 
 // -----------------------------------------------------------------------------
@@ -84,4 +84,15 @@
 // -----------------------------------------------------------------------------
 #ifndef ENABLE_TELEMETRY
 #define ENABLE_TELEMETRY 0    // 0 = Desativado (Fase 5), 1 = Ativado (Fase 7B)
+#endif
+
+// -----------------------------------------------------------------------------
+// 7. DEVICE REGISTRY, HANDSHAKE E HEARTBEAT (ADR-029 — Local Show Mode)
+// -----------------------------------------------------------------------------
+#ifndef DEVICE_API_KEY
+#define DEVICE_API_KEY "YOUR_DEVICE_API_KEY"  // Sobrescreva em config_secrets.h
+#endif
+
+#ifndef HEARTBEAT_INTERVAL_MS
+#define HEARTBEAT_INTERVAL_MS 10000           // Intervalo de heartbeat em ms (padrão: 10s)
 #endif

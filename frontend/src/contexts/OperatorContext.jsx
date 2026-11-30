@@ -8,7 +8,9 @@ import { auditApi } from '../api/auditApi';
 import { mapAuditEventToActivityItem } from '../utils/auditMapper';
 import { isCurrentProject } from '../utils/projectStatus';
 import { useSignalR } from '../services/useSignalR';
-import { getBackendUrl } from '../api/apiClient';
+import { getBackendUrl, request } from '../api/apiClient';
+import { useAuth } from './AuthContext';
+import { experienceEventBus, EXPERIENCE_EVENTS } from '../services/experienceEventBus';
 
 const OperatorContext = createContext(null);
 
@@ -34,6 +36,8 @@ const DEFAULT_CHAIRS = [
  * - Milestone 4C (Audit Trail & ActivityLog Rehydration): Reidratação durável após F5 via tabela audit_events.
  */
 export function OperatorProvider({ children }) {
+  const { isAuthenticated, hasRole } = useAuth();
+  const canOperate = isAuthenticated && hasRole('Admin', 'Operator');
   // ── Estado Institucional e de Projetos (Fase 2 & Fase 3A) ──────────────────
   const [currentEvent, setCurrentEvent] = useState(null);
   const [currentProject, setCurrentProject] = useState(null);
@@ -62,7 +66,11 @@ export function OperatorProvider({ children }) {
   }, []);
 
   // ── Ações de Cadeiras (Fase 1 / Realtime) ─────────────────────────────────
+  const turnedChairsRef = React.useRef(new Set());
+
   const turnChair = useCallback((chairId, source = 'SIGNALR') => {
+    if (turnedChairsRef.current.has(chairId)) return;
+    turnedChairsRef.current.add(chairId);
     setChairs((prev) =>
       prev.map((c) => (c.id === chairId ? { ...c, isTurned: true } : c))
     );
@@ -81,9 +89,11 @@ export function OperatorProvider({ children }) {
     };
 
     addRealtimeActivity(eventItem);
+    experienceEventBus.emit(EXPERIENCE_EVENTS.CHAIR_PRESSED, { chairId, source });
   }, [addRealtimeActivity]);
 
   const resetAllChairs = useCallback(() => {
+    turnedChairsRef.current.clear();
     setChairs((prev) => prev.map((c) => ({ ...c, isTurned: false })));
 
     const now = new Date().toLocaleTimeString('pt-BR');
@@ -98,6 +108,7 @@ export function OperatorProvider({ children }) {
     };
 
     addRealtimeActivity(eventItem);
+    experienceEventBus.emit(EXPERIENCE_EVENTS.ARENA_RESET, { source: 'SIGNALR' });
   }, [addRealtimeActivity]);
 
   // ── Busca de Snapshot Autoritativo e Reidratação de Auditoria (ADR-002 / 4C.5) ─
@@ -129,6 +140,11 @@ export function OperatorProvider({ children }) {
 
       // Sincroniza estado das cadeiras com o snapshot autoritativo
       if (stateData?.chairs) {
+        const nextTurned = new Set();
+        for (const [k, v] of Object.entries(stateData.chairs)) {
+          if (v === true) nextTurned.add(Number(k));
+        }
+        turnedChairsRef.current = nextTurned;
         setChairs((prev) =>
           prev.map((chair) => ({
             ...chair,
@@ -200,7 +216,7 @@ export function OperatorProvider({ children }) {
     } finally {
       if (showLoading) setLoading(false);
     }
-  }, []);
+  }, [canOperate]);
 
   const refresh = useCallback(() => {
     return fetchOperationalData(false);
@@ -244,6 +260,8 @@ export function OperatorProvider({ children }) {
         timestamp: Date.now(),
       });
     }
+
+    experienceEventBus.emit(EXPERIENCE_EVENTS.PROJECT_CHANGED, { project: newCurrent, previousProject: prevProject });
 
     // 2. Re-hidratação autoritativa silenciosa em background (ADR-002)
     fetchOperationalData(false);
@@ -318,6 +336,20 @@ export function OperatorProvider({ children }) {
 
     if (stageName === 'Waiting' || payload.source === 'RESET') {
       setChairs((prevChairs) => prevChairs.map((c) => ({ ...c, isTurned: false })));
+      turnedChairsRef.current.clear();
+    }
+
+    // Emite transição de estágio no ExperienceEventBus (Fase 5D.4)
+    experienceEventBus.emit(EXPERIENCE_EVENTS.STAGE_CHANGED, {
+      stage: stageName,
+      fromStage: payload.fromStage,
+      projectId: payload.projectId,
+    }, { source: 'SIGNALR' });
+
+    if (stageName === 'VotingOpen') {
+      experienceEventBus.emit(EXPERIENCE_EVENTS.VOTING_STARTED, { stage: stageName }, { source: 'SIGNALR' });
+    } else if (stageName === 'VotingClosed' || stageName === 'Finished') {
+      experienceEventBus.emit(EXPERIENCE_EVENTS.VOTING_FINISHED, { stage: stageName }, { source: 'SIGNALR' });
     }
 
     // Registra transição relevante no log operacional
@@ -371,6 +403,7 @@ export function OperatorProvider({ children }) {
     if (!payload?.round) return;
     console.log('[OperatorContext] Sincronizando rodada arquivada no histórico:', payload.round);
     setRounds((prev) => [payload.round, ...prev.filter((r) => r.id !== payload.round.id)]);
+    experienceEventBus.emit(EXPERIENCE_EVENTS.RESULTS_CALCULATED, { round: payload.round });
 
     const now = new Date().toLocaleTimeString('pt-BR');
     addRealtimeActivity({
@@ -399,6 +432,7 @@ export function OperatorProvider({ children }) {
     setIsResyncing(true);
     try {
       await fetchOperationalData(false);
+      experienceEventBus.emit(EXPERIENCE_EVENTS.AUDIO_CONFIG_UPDATED, { reason: 'reconnect' }, { source: 'RECONNECT' });
     } catch (err) {
       console.error('[OperatorContext] Falha no resync pós-reconexão:', err);
     } finally {
@@ -417,6 +451,7 @@ export function OperatorProvider({ children }) {
     onPitchTimerUpdated: handlePitchTimerUpdated,
     onRoundArchived: handleRoundArchived,
     onEventJuryUpdated: handleEventJuryUpdated,
+    onAudioConfigUpdated: (payload) => experienceEventBus.emit(EXPERIENCE_EVENTS.AUDIO_CONFIG_UPDATED, payload || {}, { source: 'SIGNALR' }),
     onReconnected: handleReconnected,
     initialBackendUrl: getBackendUrl(),
   });
@@ -449,17 +484,7 @@ export function OperatorProvider({ children }) {
 
   // ── Despacho Autoritativo de Reset de Arena ──────────────────────────────
   const requestResetArena = useCallback(async () => {
-    const baseUrl = getBackendUrl().replace(/\/+$/, '');
-    const response = await fetch(`${baseUrl}/api/reset`, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-    });
-
-    if (!response.ok) {
-      throw new Error(`Falha no reset: HTTP ${response.status}`);
-    }
-
-    return response.json();
+    return request('/api/reset', { method: 'POST' });
   }, []);
 
   // ── Inicialização do Snapshot na Montagem ────────────────────────────────
