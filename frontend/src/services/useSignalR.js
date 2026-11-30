@@ -245,6 +245,13 @@ export function useSignalR({
       }
     });
 
+    // 11. Eventos de Dispositivos ESP32 (Local Show Mode — ADR-029)
+    ['DeviceRegistered', 'DeviceReady', 'DeviceHeartbeat', 'DeviceStatusChanged', 'DeviceDisconnected', 'DeviceStatusUpdated'].forEach((evtName) => {
+      connection.on(evtName, (data) => {
+        window.dispatchEvent(new CustomEvent('arena:device-event', { detail: { type: evtName, data } }));
+      });
+    });
+
     // ── Iniciar Conexão ────────────────────────────────────────────────────
     startConnection();
 

@@ -1,6 +1,6 @@
 import React from 'react';
 import { NavLink } from 'react-router-dom';
-import { LayoutDashboard, FolderKanban, Sliders, Users, Music } from 'lucide-react';
+import { LayoutDashboard, FolderKanban, Sliders, Users, Music, Cpu } from 'lucide-react';
 
 /**
  * OperatorNavTabs — Sub-navegação por abas contextuais da mesa técnica.
@@ -42,6 +42,12 @@ export function OperatorNavTabs() {
       label: 'Áudio & Soundscape',
       icon: Music,
       title: 'Sound Library, Event Sound Mappings e controle sonoro da arena',
+    },
+    {
+      to: '/operator/devices',
+      label: 'Dispositivos ESP32',
+      icon: Cpu,
+      title: 'Device Monitor, Handshake, Heartbeat e modo LAN/Offline (ADR-029)',
     },
   ];
 
