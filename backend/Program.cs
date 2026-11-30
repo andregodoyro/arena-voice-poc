@@ -44,6 +44,21 @@ var allowVercelPreview = string.Equals(Environment.GetEnvironmentVariable("CORS_
 var explicitAspNetEnvForCors = Environment.GetEnvironmentVariable("ASPNETCORE_ENVIRONMENT");
 var isStrictProductionForCors = string.Equals(explicitAspNetEnvForCors, "Production", StringComparison.OrdinalIgnoreCase)
                              || !string.IsNullOrWhiteSpace(Environment.GetEnvironmentVariable("RENDER"));
+var showMode = (Environment.GetEnvironmentVariable("ARENA_SHOW_MODE") ?? "cloud").Trim().ToLowerInvariant();
+
+static bool IsLanOrigin(string origin)
+{
+    if (!Uri.TryCreate(origin, UriKind.Absolute, out var uri)) return false;
+    if (uri.Scheme != Uri.UriSchemeHttp && uri.Scheme != Uri.UriSchemeHttps) return false;
+    var host = uri.Host;
+    if (host.Equals("arena-voice.local", StringComparison.OrdinalIgnoreCase)) return true;
+    if (!IPAddress.TryParse(host, out var ip) || ip.AddressFamily != AddressFamily.InterNetwork) return false;
+    var bytes = ip.GetAddressBytes();
+    if (bytes[0] == 10) return true;
+    if (bytes[0] == 192 && bytes[1] == 168) return true;
+    if (bytes[0] == 172 && bytes[1] >= 16 && bytes[1] <= 31) return true;
+    return false;
+}
 
 builder.Services.AddCors(options =>
 {
@@ -68,6 +83,10 @@ builder.Services.AddCors(options =>
             if (!isStrictProductionForCors &&
                 (trimmedOrigin.StartsWith("http://localhost", StringComparison.OrdinalIgnoreCase) ||
                  trimmedOrigin.StartsWith("http://127.0.0.1", StringComparison.OrdinalIgnoreCase)))
+                return true;
+
+            // 4. Local Show Mode (ARENA_SHOW_MODE=local): origens de rede LAN e arena-voice.local
+            if (showMode == "local" && IsLanOrigin(trimmedOrigin))
                 return true;
 
             return false;
@@ -143,6 +162,10 @@ builder.Services.AddArenaAuthenticationAndAuthorization(builder.Configuration);
 // =========================================================================
 builder.Services.AddScoped<IAdminUserService, AdminUserService>();
 builder.Services.AddScoped<ISoundLibraryService, SoundLibraryService>();
+builder.Services.AddScoped<IDeviceRegistryService, DeviceRegistryService>();
+builder.Services.AddHostedService<DeviceOfflineMonitorService>();
+builder.Services.AddSingleton<MdnsAdvertiserService>();
+builder.Services.AddHostedService(sp => sp.GetRequiredService<MdnsAdvertiserService>());
 var storageEngineEnv = Environment.GetEnvironmentVariable("ARENA_STORAGE_ENGINE") ?? Environment.GetEnvironmentVariable("ARENA_STORAGE");
 var effectiveStorageEngine = !string.IsNullOrWhiteSpace(storageEngineEnv)
     ? storageEngineEnv
@@ -375,6 +398,108 @@ app.MapGet("/health", () => Results.Ok(new
     timestamp = DateTimeOffset.UtcNow,
     environment = app.Environment.EnvironmentName
 }));
+
+// =========================================================================
+// DEVICE MANAGEMENT & LOCAL SHOW MODE (ADR-029)
+// =========================================================================
+
+// GET /api/devices/status — Status público do modo de operação e mDNS
+app.MapGet("/api/devices/status", (MdnsAdvertiserService mdns) =>
+{
+    return Results.Ok(new
+    {
+        showMode = showMode,
+        mdnsActive = mdns.IsActive,
+        mdnsHostname = "arena-voice.local",
+        mdnsService = "_arena-voice._tcp.local",
+        mdnsError = mdns.LastError,
+        timestamp = DateTimeOffset.UtcNow,
+        message = showMode == "local" ? "Local Show Mode ativo" : "Cloud Mode ativo"
+    });
+});
+
+// POST /api/devices/initialize — Handshake idempotente do ESP32
+app.MapPost("/api/devices/initialize", async (
+    DeviceInitializeDto dto,
+    HttpContext http,
+    IDeviceRegistryService deviceSvc,
+    IHubContext<ArenaPocHub> hubContext,
+    IAuthService authService) =>
+{
+    if (!EndpointSecurityExtensions.IsHardwareOrOperatorAuthorized(http, authService))
+        return Results.Unauthorized();
+
+    try
+    {
+        var ipAddress = http.Connection.RemoteIpAddress?.ToString() ?? "unknown";
+        var device = await deviceSvc.InitializeDeviceAsync(dto, ipAddress, http.RequestAborted);
+
+        var eventPayload = new
+        {
+            chairId = device.ChairId,
+            deviceTag = device.DeviceTag,
+            macAddress = device.MacAddress,
+            status = device.Status,
+            ipAddress = device.IpAddress,
+            rssiDbm = device.RssiDbm,
+            firmwareVersion = device.FirmwareVersion,
+            lastSeenAt = device.LastSeenAt,
+            timestamp = DateTimeOffset.UtcNow
+        };
+        await hubContext.Clients.All.SendAsync("DeviceRegistered", eventPayload);
+        await hubContext.Clients.All.SendAsync("DeviceReady", eventPayload);
+
+        return Results.Ok(new
+        {
+            status = "READY",
+            chairId = device.ChairId,
+            deviceId = device.Id,
+            message = $"Cadeira #{device.ChairId} registrada e pronta.",
+            serverTime = DateTimeOffset.UtcNow
+        });
+    }
+    catch (ArgumentException ex)
+    {
+        return Results.BadRequest(new { error = ex.Message });
+    }
+});
+
+// POST /api/devices/heartbeat — Heartbeat periódico do ESP32
+app.MapPost("/api/devices/heartbeat", async (
+    DeviceHeartbeatDto dto,
+    HttpContext http,
+    IDeviceRegistryService deviceSvc,
+    IHubContext<ArenaPocHub> hubContext,
+    IAuthService authService) =>
+{
+    if (!EndpointSecurityExtensions.IsHardwareOrOperatorAuthorized(http, authService))
+        return Results.Unauthorized();
+
+    var device = await deviceSvc.HeartbeatAsync(dto, http.RequestAborted);
+    if (device is null)
+        return Results.NotFound(new { error = "Dispositivo não registrado. Execute /api/devices/initialize primeiro." });
+
+    await hubContext.Clients.All.SendAsync("DeviceHeartbeat", new
+    {
+        chairId = device.ChairId,
+        deviceTag = device.DeviceTag,
+        macAddress = device.MacAddress,
+        status = device.Status,
+        rssiDbm = device.RssiDbm,
+        uptimeMs = device.UptimeMs,
+        lastSeenAt = device.LastSeenAt,
+        timestamp = DateTimeOffset.UtcNow
+    });
+
+    return Results.Ok(new { status = "OK", chairId = device.ChairId, serverTime = DateTimeOffset.UtcNow });
+});
+
+// GET /api/devices — Lista todos os dispositivos registrados (Operator/Admin only)
+app.MapGet("/api/devices", async (IDeviceRegistryService deviceSvc, HttpContext http) =>
+{
+    var devices = await deviceSvc.GetAllDevicesAsync(http.RequestAborted);
+    return Results.Ok(devices);
+}).RequireAuthorization(EndpointSecurityExtensions.PolicyOperatorOrAdmin);
 
 // Servir arquivos estáticos para uploads
 var configuredUploads = Environment.GetEnvironmentVariable("UPLOADS_DIR") ?? Environment.GetEnvironmentVariable("UPLOADS_PATH");
@@ -1862,6 +1987,10 @@ try
     foreach (var ip in host.AddressList.Where(a => a.AddressFamily == AddressFamily.InterNetwork))
     {
         Console.WriteLine($"   -> IPv4: {ip}  (Use este IP no sketch do ESP32 se estiver no mesmo Wi-Fi)");
+        if (showMode == "local")
+        {
+            Console.WriteLine($"[LOCAL SHOW MODE] Arena Voice acessível em: http://{ip}:{port}");
+        }
     }
 }
 catch { }

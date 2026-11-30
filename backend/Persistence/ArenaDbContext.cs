@@ -20,6 +20,7 @@ public class ArenaDbContext : DbContext
     public DbSet<User> Users => Set<User>();
     public DbSet<SoundLibraryItem> SoundLibrary => Set<SoundLibraryItem>();
     public DbSet<SoundEventMapping> SoundEventMappings => Set<SoundEventMapping>();
+    public DbSet<DeviceRegistration> DeviceRegistrations => Set<DeviceRegistration>();
 
     protected override void OnModelCreating(ModelBuilder modelBuilder)
     {
