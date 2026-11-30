@@ -9,12 +9,37 @@ export const CROWD_GLB_PATH = '/models/robot-crowd.glb';
 const TARGET_BLEACHER_WIDTH_METERS = 10.6;
 
 /**
+ * 6 setores em arco simétrico ao redor da arena (Fase 5E.1).
+ * Coordenadas calculadas a partir do raio da arena (R=20.6m, centro Z=+0.2m),
+ * orientando o vetor frontal (-Z) de cada setor para o centro do palco/cadeiras ([0, 0, -3.0]),
+ * mantendo clearance >= 2.8m das escadas laterais, >= 1.7m entre setores e 0 obstrução do telão.
+ */
+export const AUDIENCE_SECTORS = Object.freeze([
+  { id: 'L1', side: 'left',  tier: 'front', position: [-17.08, 0, 11.72],  rotation: [0, -0.859, 0], phaseOffset: 0.0 },
+  { id: 'L2', side: 'left',  tier: 'mid',   position: [-20.52, 0, 2.0],    rotation: [0, -1.332, 0], phaseOffset: 7.5 },
+  { id: 'L3', side: 'left',  tier: 'back',  position: [-18.82, 0, -8.18],  rotation: [0, -1.839, 0], phaseOffset: 15.0 },
+  { id: 'R1', side: 'right', tier: 'front', position: [17.08, 0, 11.72],   rotation: [0, 0.859, 0],  phaseOffset: 22.5 },
+  { id: 'R2', side: 'right', tier: 'mid',   position: [20.52, 0, 2.0],     rotation: [0, 1.332, 0],  phaseOffset: 30.0 },
+  { id: 'R3', side: 'right', tier: 'back',  position: [18.82, 0, -8.18],   rotation: [0, 1.839, 0],  phaseOffset: 37.5 },
+]);
+
+export function getSectorsForQuality(mode = 'full') {
+  if (mode === 'low') {
+    return AUDIENCE_SECTORS.filter((s) => s.id === 'L2' || s.id === 'R2');
+  }
+  if (mode === 'reduced') {
+    return AUDIENCE_SECTORS.filter((s) => s.id !== 'L2' && s.id !== 'R2');
+  }
+  return AUDIENCE_SECTORS;
+}
+
+/**
  * Normaliza uma instância clonada do GLB:
  * - Oculta Plane__0 para evitar z-fighting com o ArchitecturalFloor;
  * - Ajusta sombras (robôs sem castShadow para poupar GPU);
  * - Centraliza pivô em X=0, Z=0 e apoia base exata em Y=0 via Box3.
  */
-function prepareCrowdWing(rawScene) {
+function prepareCrowdSector(rawScene) {
   const root = cloneSkinned(rawScene);
   const box = new THREE.Box3();
   const childBox = new THREE.Box3();
@@ -67,8 +92,8 @@ function prepareCrowdWing(rawScene) {
   return { wrapper, root };
 }
 
-function CrowdWingInstance({ scene, animations, position, rotation, phaseOffset = 0, directorStateRef }) {
-  const { wrapper, root } = useMemo(() => prepareCrowdWing(scene), [scene]);
+function CrowdSectorInstance({ scene, animations, position, rotation, phaseOffset = 0, directorStateRef }) {
+  const { wrapper, root } = useMemo(() => prepareCrowdSector(scene), [scene]);
   const mixerRef = useRef(null);
   const actionRef = useRef(null);
 
@@ -109,23 +134,24 @@ function CrowdWingInstance({ scene, animations, position, rotation, phaseOffset 
 }
 
 /**
- * CrowdBleachers3D — Arquibancadas de plateia 3D animada (Fase 5E).
+ * CrowdBleachers3D — Arquibancadas de plateia 3D animada em 6 setores (Fase 5E.1).
  *
  * Usa decoder Meshopt embutido localmente em three-stdlib (useDraco=false, useMeshopt=true),
  * garantindo 0 chamadas a CDNs externas em Local Show Mode.
  */
 export function CrowdBleachers3D({ directorStateRef = null, qualityMode = 'full' }) {
   const [effectiveMode, setEffectiveMode] = useState(qualityMode);
-  const perfStatsRef = useRef({ frames: 0, totalDelta: 0, checked: false });
+  const perfStatsRef = useRef({ frames: 0, totalDelta: 0, stage: 0 });
 
   useEffect(() => {
     setEffectiveMode(qualityMode);
+    perfStatsRef.current = { frames: 0, totalDelta: 0, stage: 0 };
   }, [qualityMode]);
 
   // useDraco=false, useMeshopt=true => offline 100% via three-stdlib MeshoptDecoder
   const gltf = useGLTF(CROWD_GLB_PATH, false, true);
 
-  // Atualiza state compartilhado de timeScale suavemente uma vez por frame + guarda adaptativa FPS
+  // Atualiza timeScale suavemente uma vez por frame + guarda adaptativa (6 -> 4 -> 2 setores)
   useFrame((_, delta) => {
     const dir = directorStateRef?.current;
     if (dir) {
@@ -142,16 +168,24 @@ export function CrowdBleachers3D({ directorStateRef = null, qualityMode = 'full'
       }
     }
 
-    // Degradação adaptativa em GPUs integradas lentas (< ~22 FPS sustentados na carga inicial)
-    if (effectiveMode === 'full' && !perfStatsRef.current.checked) {
+    if ((effectiveMode === 'full' || effectiveMode === 'reduced') && perfStatsRef.current.stage < 2) {
       perfStatsRef.current.frames += 1;
       perfStatsRef.current.totalDelta += Math.min(delta, 0.25);
-      if (perfStatsRef.current.frames >= 60) {
+      if (perfStatsRef.current.frames >= 75) {
         const avgDelta = perfStatsRef.current.totalDelta / perfStatsRef.current.frames;
-        perfStatsRef.current.checked = true;
-        if (avgDelta > 0.045) {
-          console.warn('[Phase 5E] Frame time alto detectado — reduzindo para modo 1 ala (?crowd=low).');
+        perfStatsRef.current.frames = 0;
+        perfStatsRef.current.totalDelta = 0;
+
+        if (avgDelta > 0.045 && effectiveMode === 'full') {
+          perfStatsRef.current.stage = 1;
+          console.warn('[Phase 5E.1] Frame time alto com 6 setores — reduzindo para 4 setores (reduced).');
+          setEffectiveMode('reduced');
+        } else if (avgDelta > 0.050 && effectiveMode === 'reduced') {
+          perfStatsRef.current.stage = 2;
+          console.warn('[Phase 5E.1] Frame time alto com 4 setores — reduzindo para 2 setores (?crowd=low).');
           setEffectiveMode('low');
+        } else {
+          perfStatsRef.current.stage = 2;
         }
       }
     }
@@ -161,27 +195,21 @@ export function CrowdBleachers3D({ directorStateRef = null, qualityMode = 'full'
     return <CrowdBleachersFallback directorStateRef={directorStateRef} />;
   }
 
+  const activeSectors = getSectorsForQuality(effectiveMode);
+
   return (
     <group name="Phase5E_CrowdBleachers">
-      <CrowdWingInstance
-        scene={gltf.scene}
-        animations={gltf.animations}
-        position={[-14.8, 0, 1.5]}
-        rotation={[0, -1.30, 0]}
-        phaseOffset={0}
-        directorStateRef={directorStateRef}
-      />
-
-      {effectiveMode === 'full' && (
-        <CrowdWingInstance
+      {activeSectors.map((sector) => (
+        <CrowdSectorInstance
+          key={sector.id}
           scene={gltf.scene}
           animations={gltf.animations}
-          position={[14.8, 0, 1.5]}
-          rotation={[0, 1.30, 0]}
-          phaseOffset={17.0}
+          position={sector.position}
+          rotation={sector.rotation}
+          phaseOffset={sector.phaseOffset}
           directorStateRef={directorStateRef}
         />
-      )}
+      ))}
     </group>
   );
 }

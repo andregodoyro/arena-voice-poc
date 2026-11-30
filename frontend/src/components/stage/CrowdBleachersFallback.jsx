@@ -2,35 +2,55 @@ import React, { useMemo, useRef } from 'react';
 import { useFrame } from '@react-three/fiber';
 import * as THREE from 'three';
 
+const FALLBACK_SECTORS = [
+  { id: 'L1', position: [-17.08, 0, 11.72], rotation: [0, -0.859, 0] },
+  { id: 'L2', position: [-20.52, 0, 2.0],   rotation: [0, -1.332, 0] },
+  { id: 'L3', position: [-18.82, 0, -8.18], rotation: [0, -1.839, 0] },
+  { id: 'R1', position: [17.08, 0, 11.72],  rotation: [0, 0.859, 0] },
+  { id: 'R2', position: [20.52, 0, 2.0],    rotation: [0, 1.332, 0] },
+  { id: 'R3', position: [18.82, 0, -8.18],  rotation: [0, 1.839, 0] },
+];
+
 /**
- * CrowdBleachersFallback — Arquibancada procedural ultra-leve em InstancedMesh.
+ * CrowdBleachersFallback — Arquibancada procedural ultra-leve em 6 setores (InstancedMesh).
  * Utilizada automaticamente caso o GLB esteja desabilitado (?crowd=off) ou falhe em WebGL.
  */
 export function CrowdBleachersFallback({ wings = ['left', 'right'], directorStateRef = null }) {
   const bodiesRef = useRef();
   const dummy = useMemo(() => new THREE.Object3D(), []);
 
+  const sectors = useMemo(() => {
+    return FALLBACK_SECTORS.filter((s) => {
+      if (s.id.startsWith('L')) return wings.includes('left');
+      if (s.id.startsWith('R')) return wings.includes('right');
+      return true;
+    });
+  }, [wings]);
+
   const seats = useMemo(() => {
     const list = [];
-    const wingConfigs = [];
-    if (wings.includes('left')) wingConfigs.push({ pos: [-14.8, 0, 1.5], rotY: -1.30 });
-    if (wings.includes('right')) wingConfigs.push({ pos: [14.8, 0, 1.5], rotY: 1.30 });
-
-    wingConfigs.forEach((w) => {
-      const cos = Math.cos(w.rotY);
-      const sin = Math.sin(w.rotY);
+    sectors.forEach((sector, sIdx) => {
+      const rotY = sector.rotation[1];
+      const cos = Math.cos(rotY);
+      const sin = Math.sin(rotY);
       for (let row = 0; row < 3; row++) {
         for (let col = -3; col <= 3; col++) {
           const lx = col * 1.25;
           const lz = -1.6 + row * 1.4;
-          const wx = w.pos[0] + lx * cos + lz * sin;
-          const wz = w.pos[2] - lx * sin + lz * cos;
-          list.push({ x: wx, y: 0.45 + row * 1.15, z: wz, rotY: w.rotY, phase: (row * 7 + col) * 0.6 });
+          const wx = sector.position[0] + lx * cos + lz * sin;
+          const wz = sector.position[2] - lx * sin + lz * cos;
+          list.push({
+            x: wx,
+            y: 0.45 + row * 1.15,
+            z: wz,
+            rotY,
+            phase: sIdx * 1.3 + (row * 7 + col) * 0.6,
+          });
         }
       }
     });
     return list;
-  }, [wings]);
+  }, [sectors]);
 
   useFrame(({ clock }) => {
     if (!bodiesRef.current) return;
@@ -50,27 +70,17 @@ export function CrowdBleachersFallback({ wings = ['left', 'right'], directorStat
   });
 
   return (
-    <group>
-      {wings.includes('left') && (
-        <group position={[-14.8, 0, 1.5]} rotation={[0, -1.30, 0]}>
+    <group name="Phase5E_CrowdBleachersFallback">
+      {sectors.map((sector) => (
+        <group key={`fb-${sector.id}`} position={sector.position} rotation={sector.rotation}>
           {[0, 1, 2].map((r) => (
-            <mesh key={`fb-l-${r}`} position={[0, 0.25 + r * 1.15, -1.6 + r * 1.4]} receiveShadow>
+            <mesh key={`fb-${sector.id}-${r}`} position={[0, 0.25 + r * 1.15, -1.6 + r * 1.4]} receiveShadow>
               <boxGeometry args={[10.0, 0.5 + r * 0.5, 1.35]} />
               <meshStandardMaterial color="#1f1812" roughness={0.55} metalness={0.15} />
             </mesh>
           ))}
         </group>
-      )}
-      {wings.includes('right') && (
-        <group position={[14.8, 0, 1.5]} rotation={[0, 1.30, 0]}>
-          {[0, 1, 2].map((r) => (
-            <mesh key={`fb-r-${r}`} position={[0, 0.25 + r * 1.15, -1.6 + r * 1.4]} receiveShadow>
-              <boxGeometry args={[10.0, 0.5 + r * 0.5, 1.35]} />
-              <meshStandardMaterial color="#1f1812" roughness={0.55} metalness={0.15} />
-            </mesh>
-          ))}
-        </group>
-      )}
+      ))}
       <instancedMesh ref={bodiesRef} args={[null, null, seats.length]}>
         <capsuleGeometry args={[0.24, 0.55, 6, 12]} />
         <meshStandardMaterial color="#3c4856" roughness={0.4} metalness={0.35} />
