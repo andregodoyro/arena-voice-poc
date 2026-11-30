@@ -167,7 +167,7 @@ export function CrowdBleachers3D({ directorStateRef = null, qualityMode = 'full'
         scene={gltf.scene}
         animations={gltf.animations}
         position={[-14.8, 0, 1.5]}
-        rotation={[0, 1.05, 0]}
+        rotation={[0, -1.30, 0]}
         phaseOffset={0}
         directorStateRef={directorStateRef}
       />
@@ -177,7 +177,7 @@ export function CrowdBleachers3D({ directorStateRef = null, qualityMode = 'full'
           scene={gltf.scene}
           animations={gltf.animations}
           position={[14.8, 0, 1.5]}
-          rotation={[0, -1.05, 0]}
+          rotation={[0, 1.30, 0]}
           phaseOffset={17.0}
           directorStateRef={directorStateRef}
         />

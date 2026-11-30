@@ -13,8 +13,8 @@ export function CrowdBleachersFallback({ wings = ['left', 'right'], directorStat
   const seats = useMemo(() => {
     const list = [];
     const wingConfigs = [];
-    if (wings.includes('left')) wingConfigs.push({ pos: [-14.8, 0, 1.5], rotY: 1.05 });
-    if (wings.includes('right')) wingConfigs.push({ pos: [14.8, 0, 1.5], rotY: -1.05 });
+    if (wings.includes('left')) wingConfigs.push({ pos: [-14.8, 0, 1.5], rotY: -1.30 });
+    if (wings.includes('right')) wingConfigs.push({ pos: [14.8, 0, 1.5], rotY: 1.30 });
 
     wingConfigs.forEach((w) => {
       const cos = Math.cos(w.rotY);
@@ -52,7 +52,7 @@ export function CrowdBleachersFallback({ wings = ['left', 'right'], directorStat
   return (
     <group>
       {wings.includes('left') && (
-        <group position={[-14.8, 0, 1.5]} rotation={[0, 1.05, 0]}>
+        <group position={[-14.8, 0, 1.5]} rotation={[0, -1.30, 0]}>
           {[0, 1, 2].map((r) => (
             <mesh key={`fb-l-${r}`} position={[0, 0.25 + r * 1.15, -1.6 + r * 1.4]} receiveShadow>
               <boxGeometry args={[10.0, 0.5 + r * 0.5, 1.35]} />
@@ -62,7 +62,7 @@ export function CrowdBleachersFallback({ wings = ['left', 'right'], directorStat
         </group>
       )}
       {wings.includes('right') && (
-        <group position={[14.8, 0, 1.5]} rotation={[0, -1.05, 0]}>
+        <group position={[14.8, 0, 1.5]} rotation={[0, 1.30, 0]}>
           {[0, 1, 2].map((r) => (
             <mesh key={`fb-r-${r}`} position={[0, 0.25 + r * 1.15, -1.6 + r * 1.4]} receiveShadow>
               <boxGeometry args={[10.0, 0.5 + r * 0.5, 1.35]} />
