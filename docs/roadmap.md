@@ -240,6 +240,7 @@ A Phase 5 superou a meta original de ser apenas uma "fase de áudio" e transform
 | **Fase 6** | Ranking & Executive Reports | Ata oficial em PDF/CSV gerada com fidelidade auditável; pódio exibido no telão. | Validação de consistência do ranking e download da ata. |
 | **Fase 7** | Hardening & Contingency | Bypass manual de cadeira executado na mesa técnica em caso de falha do ESP32; teste de caos holístico. | Simulação de botão desconectado com contingência manual e teste de resiliência integrada (7D). |
 | **Fase 8** | Evaluator Portal (Opcional) | Pareceres técnicos complementares anexados à ata sem afetar a soberania do botão físico. | Submissão de notas via smartphone em rede local. |
+| **Sprint Local Show (ADR-029)** | Local Show Mode, ESP32 Device Management & Offline LAN | Operação LAN offline (`ARENA_SHOW_MODE=local`), mDNS (`arena-voice.local`), `X-Device-Key` no firmware v0.6.0, Device Registry + Monitor em `/operator/devices` e Simulador ESP32. | `tests/test-device-management.cjs`, `tests/test-local-mode-integration.cjs`, `tests/test-offline-audit.cjs` e `tests/simulate-esp32-devices.js`. |
 
 ---
 
@@ -247,6 +248,6 @@ A Phase 5 superou a meta original de ser apenas uma "fase de áudio" e transform
 
 > [!IMPORTANT]
 > **Hardening 5I + Security Quick Wins Concluídos (`5I` ✅):** PostgreSQL RLS (`users`, `audit_events`, `arena_readonly`), Painel Administrativo de Usuários (`/admin` + `/api/admin/users/*`), Security Quick Wins e Suíte de Regressão JWT 100% verde (`692/692` em 14 suítes + `32/32` Admin Panel + `32/32` Auth/Ranking).  
-> **Fase Atual (`5D` ✅):** **FASE 5D CONCLUÍDA (5D.1 a 5D.7 ✅)** — Ensaio operacional completo validado (`10/10` + `13/13` + `41/41` + `130/130` + `16/16` + `32/32`); validação presencial em navegador, escuta auditiva e ESP32 físico pendente.  
-> **Próxima Fase Recomendada:** **FASE 5E — Arena Population & Audience Reactions** (após consolidação Git da 5D.7) aguardando autorização.  
+> **Fase Atual (`5D` ✅ + `Local Show Mode` ✅):** **FASE 5D CONCLUÍDA (5D.1 a 5D.7 ✅)** + **SPRINT LOCAL SHOW MODE (`ADR-029` ✅)** — Modo LAN (`ARENA_SHOW_MODE=local`), mDNS `IHostedService` (`arena-voice.local` / `_arena-voice._tcp.local`), Device Registry PostgreSQL + endpoints `/api/devices/*`, Firmware `v0.6.0` (`X-Device-Key`, Handshake + Heartbeat), Monitor ESP32 em `/operator/devices` e Simulador 14 cenários validados. Validação com ESP32 físicos em bancada Wi-Fi dedicada pendente.  
+> **Próxima Fase Recomendada:** **FASE 5E — Arena Population & Audience Reactions** aguardando autorização.  
 > Branch oficial: `feat/phase5-live-show-experience`
