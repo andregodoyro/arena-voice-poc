@@ -143,9 +143,9 @@ PRÓXIMAS ENTREGAS PRIORITÁRIAS (ROADMAP V2 INTEGRADO AO EVOLUTION PLAN)
   │     └─ [x] 5D.6: Sound Design Polish (limiter anti-clipping `DynamicsCompressorNode`, envelope de ducking `attack 0.06s / release 0.35s`, fade-out de loops em transições, `pitchJitter` ±2.5% em SFX one-shot, distinção `PITCH_START` vs `CHAIR_TURN`, volume efetivo no Cockpit; validação técnica 13/13 + 41/41 + 130/130 + 16/16 + 32/32; validação auditiva em navegador real pendente)
   │     └─ [x] 5D.7: Full Show Integration & Operational Rehearsal (auditoria de ciclo completo, deduplicação idempotente de `ChairTurned` + `ChairSupported` em `OperatorContext`, resync de `AudioConfigUpdated` pós-reconexão SignalR, ensaio operacional E2E cenários A–I: 10/10 + 13/13 + 41/41 + 130/130 + 16/16 + 32/32; hardware ESP32 real, navegador e escuta auditiva pendentes)
   │
-  ├─► FASE 5E: Arena Population & Audience Reactions (HIGH PRIORITY)
-  │     ├─ Phase 5C.5 Fase 2: Plateia fictícia 3D em leque (InstancedMesh leve)
-  │     └─ Reações visuais e partículas sincronizadas exclusivamente com eventos reais ChairTurned
+  ├─► FASE 5E: Arena Population & Audience Reactions (✅ CONCLUÍDA)
+  │     ├─ [x] Arquibancadas laterais animadas via GLB otimizado (`robot-crowd.glb`: `88,42 MB → 7,88 MB`, Meshopt offline, `Skin 0` / `932` joints e clipe `"Crowd cheering"` `44,967s` preservados) + fallback procedural (`CrowdBleachersFallback`) + degradação `?crowd=low|off`
+  │     └─ [x] Reações visuais e partículas (`useAudienceDirector` + `AudienceReactionsFX`) sincronizadas exclusivamente com `ExperienceEventBus` (`test-phase5e-audience.cjs`: 14/14 aprovados)
   │
   ├─► FASE 5F: Visual Refinements, Stage Lighting & Cinematography (MEDIUM PRIORITY)
   │     ├─ Iluminação de borda (Rim Lighting) por estado nas cadeiras + Feixes de votação (VoteBeams)
@@ -248,6 +248,6 @@ A Phase 5 superou a meta original de ser apenas uma "fase de áudio" e transform
 
 > [!IMPORTANT]
 > **Hardening 5I + Security Quick Wins Concluídos (`5I` ✅):** PostgreSQL RLS (`users`, `audit_events`, `arena_readonly`), Painel Administrativo de Usuários (`/admin` + `/api/admin/users/*`), Security Quick Wins e Suíte de Regressão JWT 100% verde (`692/692` em 14 suítes + `32/32` Admin Panel + `32/32` Auth/Ranking).  
-> **Fase Atual (`5D` ✅ + `Local Show Mode` ✅):** **FASE 5D CONCLUÍDA (5D.1 a 5D.7 ✅)** + **SPRINT LOCAL SHOW MODE (`ADR-029` ✅)** — Modo LAN (`ARENA_SHOW_MODE=local`), mDNS `IHostedService` (`arena-voice.local` / `_arena-voice._tcp.local`), Device Registry PostgreSQL + endpoints `/api/devices/*`, Firmware `v0.6.0` (`X-Device-Key`, Handshake + Heartbeat), Monitor ESP32 em `/operator/devices` e Simulador 14 cenários validados. Validação com ESP32 físicos em bancada Wi-Fi dedicada pendente.  
-> **Próxima Fase Recomendada:** **FASE 5E — Arena Population & Audience Reactions** aguardando autorização.  
+> **Fase Atual (`5D` ✅ + `Local Show Mode` ✅ + `5E` ✅):** **FASE 5E CONCLUÍDA** — Arquibancadas laterais `robot-crowd.glb` (`88,42 MB → 7,88 MB` via `EXT_meshopt_compression` offline sem Draco CDN, `190.132 tris`, `1` Skin / `932` joints e `"Crowd cheering"` `44,967s` preservados), `CrowdBleachers3D` com `SkeletonUtils` + fallback + degradação adaptativa e `AudienceReactionsFX` sincronizado ao `ExperienceEventBus` (`test-phase5e-audience.cjs`: `14/14`). Validação presencial visual em navegador nas 4 câmeras pendente.  
+> **Próxima Fase Recomendada:** **FASE 5F — Visual Refinements, Stage Lighting & Cinematography** aguardando autorização.  
 > Branch oficial: `feat/phase5-live-show-experience`

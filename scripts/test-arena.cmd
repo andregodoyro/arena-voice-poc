@@ -51,7 +51,7 @@ set "PATH=%NODE_DIR%;%DOTNET_DIR%;%PATH%"
 if not defined ARENA_DEVICE_API_KEY set "ARENA_DEVICE_API_KEY=test-device-key"
 
 echo.
-echo [1/7] Backend Build ^(dotnet build --no-restore^)...
+echo [1/8] Backend Build ^(dotnet build --no-restore^)...
 "%DOTNET_CMD%" build "%REPO_ROOT%\backend\ArenaVoicePocBackend.csproj" --no-restore
 if !ERRORLEVEL! equ 0 (
     echo [PASS] Backend Build concluido sem erros.
@@ -62,7 +62,7 @@ if !ERRORLEVEL! equ 0 (
 )
 
 echo.
-echo [2/7] Frontend Build ^(vite build^)...
+echo [2/8] Frontend Build ^(vite build^)...
 call "%NPM_CMD%" --prefix "%REPO_ROOT%\frontend" run build
 if !ERRORLEVEL! equ 0 (
     echo [PASS] Frontend Build concluido sem erros.
@@ -73,7 +73,7 @@ if !ERRORLEVEL! equ 0 (
 )
 
 echo.
-echo [3/7] Suite 5D.1 - Sound Catalog ^& Sound Map...
+echo [3/8] Suite 5D.1 - Sound Catalog ^& Sound Map...
 "%NODE_CMD%" "%REPO_ROOT%\tests\test-sound-map.cjs"
 if !ERRORLEVEL! equ 0 (
     echo [PASS] test-sound-map.cjs aprovado.
@@ -84,7 +84,7 @@ if !ERRORLEVEL! equ 0 (
 )
 
 echo.
-echo [4/7] Suite 5D.2 - AudioEngine...
+echo [4/8] Suite 5D.2 - AudioEngine...
 "%NODE_CMD%" "%REPO_ROOT%\tests\test-audio-engine.cjs"
 if !ERRORLEVEL! equ 0 (
     echo [PASS] test-audio-engine.cjs aprovado.
@@ -95,7 +95,7 @@ if !ERRORLEVEL! equ 0 (
 )
 
 echo.
-echo [5/7] Suite 5D.4/5D.6 - ExperienceEventBus ^& Audio Integration...
+echo [5/8] Suite 5D.4/5D.6 - ExperienceEventBus ^& Audio Integration...
 "%NODE_CMD%" "%REPO_ROOT%\tests\test-experience-audio-integration.cjs"
 if !ERRORLEVEL! equ 0 (
     echo [PASS] test-experience-audio-integration.cjs aprovado.
@@ -106,7 +106,7 @@ if !ERRORLEVEL! equ 0 (
 )
 
 echo.
-echo [6/7] Suite Local Show Mode - Offline Resource Audit...
+echo [6/8] Suite Local Show Mode - Offline Resource Audit...
 "%NODE_CMD%" "%REPO_ROOT%\tests\test-offline-audit.cjs"
 if !ERRORLEVEL! equ 0 (
     echo [PASS] test-offline-audit.cjs aprovado.
@@ -117,7 +117,18 @@ if !ERRORLEVEL! equ 0 (
 )
 
 echo.
-echo [7/7] Suites Live Backend ^(5D.3, 5D.7, Device Management, Local Mode ^& Simulador ESP32^)...
+echo [7/8] Suite Fase 5E - Plateia 3D, GLB e EventBus...
+"%NODE_CMD%" "%REPO_ROOT%\tests\test-phase5e-audience.cjs"
+if !ERRORLEVEL! equ 0 (
+    echo [PASS] test-phase5e-audience.cjs aprovado.
+    set /a STEP_PASS+=1
+) else (
+    echo [FAIL] test-phase5e-audience.cjs falhou!
+    set /a STEP_FAIL+=1
+)
+
+echo.
+echo [8/8] Suites Live Backend ^(5D.3, 5D.7, Device Management, Local Mode ^& Simulador ESP32^)...
 set "BE_ALIVE=0"
 if defined CURL_CMD (
     "%CURL_CMD%" -fsS --max-time 2 http://127.0.0.1:5000/health >nul 2>&1

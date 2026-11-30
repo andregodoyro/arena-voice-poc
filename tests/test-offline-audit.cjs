@@ -77,6 +77,12 @@ async function main() {
   const indexCss = fs.readFileSync(path.join(__dirname, '..', 'frontend', 'src', 'index.css'), 'utf8');
   test('A05: index.css tem declarações @font-face locais', indexCss.includes('@font-face'), 'Google Fonts import ainda presente?');
 
+  // Check Phase 5E GLB + offline Meshopt compliance
+  const crowdGlb = path.join(__dirname, '..', 'frontend', 'public', 'models', 'robot-crowd.glb');
+  test('A06: Modelo 3D robot-crowd.glb existe localmente em frontend/public/models/', fs.existsSync(crowdGlb), crowdGlb);
+  const crowdJsx = fs.readFileSync(path.join(__dirname, '..', 'frontend', 'src', 'components', 'stage', 'CrowdBleachers3D.jsx'), 'utf8');
+  test('A07: CrowdBleachers3D usa Meshopt local sem Draco CDN', crowdJsx.includes('useGLTF(CROWD_GLB_PATH, false, true)') && !crowdJsx.includes('gstatic'));
+
   if (violations.length > 0) {
     console.log('\n\x1b[33mReferências externas encontradas:\x1b[0m');
     violations.forEach(v => {
