@@ -21,7 +21,7 @@
    ```
 3. Abra **Tools > Board > Boards Manager...**;
 4. Pesquise por **`esp32`** (por *Espressif Systems*);
-5. Instale a versão **2.0.14** ou **3.0.x** oficial.
+5. Instale a versão **2.0.14**, **3.0.x** ou **3.3.x** oficial (o firmware utiliza a classe `ArenaNetworkManager` em `ArenaNetworkManager.h` para evitar colisão com `NetworkManager` nativa do ESP32 Core 3.x).
 
 ### 1.3. Bibliotecas Requeridas
 O Firmware Baseline v0.5.0 foi projetado com **zero dependências externas**. Todas as bibliotecas utilizadas são nativas do core oficial do ESP32:
@@ -90,7 +90,7 @@ No menu **Tools**, selecione os seguintes parâmetros:
 
 ## 4. Compilação e Gravação (Flash)
 
-1. No Arduino IDE, abra o arquivo `firmware/sketch.ino`;
+1. No Arduino IDE, abra o arquivo `firmware/sketch.ino` (ou, se você compila a partir do diretório padronizado `C:\Users\<USUARIO>\Documents\sketch\sketch.ino`, copie **todos** os arquivos `.ino` e `.h` de `firmware/` juntos para essa pasta — nunca deixe um `NetworkManager.h` antigo misturado);
 2. Conecte a placa ESP32 ao computador via cabo USB de dados (certifique-se de que não é um cabo exclusivo de carregamento);
 3. Clique no botão **Verify** (`Ctrl + R`) para validar a compilação:
    * **Resultado esperado:** `Done compiling` sem warnings ou erros;

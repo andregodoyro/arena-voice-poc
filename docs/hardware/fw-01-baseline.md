@@ -26,7 +26,7 @@ firmware/
 ├── config_secrets.h.example # Template de credenciais e parâmetros locais do dispositivo
 ├── DeviceIdentity.h       # Struct de identidade, leitura de MAC e serialização JSON
 ├── LedController.h        # IHM visual de 4 estados não-bloqueante via millis()
-├── NetworkManager.h       # Gerenciamento Wi-Fi, cliente mDNS e fallback determinístico
+├── ArenaNetworkManager.h  # Gerenciamento Wi-Fi, cliente mDNS e fallback determinístico (compatível ESP32 Core 3.x)
 ├── ButtonController.h     # Debounce por millis() e trava de segurança anti-repulsão
 ├── HttpTransport.h        # Transporte REST atômico com política Fail-Fast (<= 1s)
 ├── Telemetry.h            # Stubs de heartbeat e métricas para a Fase 7B
@@ -60,7 +60,7 @@ No ecossistema Arduino/ESP32, cabeçalhos locais com implementações inline/cla
 * **Debounce:** Janela temporal de 50 ms por comparação `millis()`, detectando estritamente a borda de descida (`HIGH -> LOW`).
 * **Lockout Local Anti-Repulsão (1.500 ms):** Impede novos disparos se o jurado segurar o botão ou repousar o braço sobre a bancada.
 
-### 3.3. `NetworkManager` (Resolução mDNS & Fallback Determinístico)
+### 3.3. `ArenaNetworkManager` (Resolução mDNS & Fallback Determinístico)
 * **Prioridade 1:** Descoberta via **mDNS** (`arena-voice.local` na porta UDP 5353 com timeout de 2.500 ms).
 * **Prioridade 3:** Chaveamento automático para **`BACKEND_FALLBACK_IP`** (`192.168.43.100`) em caso de timeout de mDNS ou bloqueio de multicast.
 * **Cache em RAM:** O IP resolvido fica memorizado na memória RAM; o momento do clique consome o IP diretamente da RAM em $< 0.1\text{ ms}$.

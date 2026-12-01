@@ -2,6 +2,7 @@
 
 #include <Arduino.h>
 #include <HTTPClient.h>
+#include <string.h>
 #include "config.h"
 #include "LedController.h"
 
@@ -40,20 +41,44 @@ public:
         _consecutiveFailures = 0;
     }
 
+    static bool isPlaceholderOrEmpty(const char* value, const char* placeholder1, const char* placeholder2 = nullptr) {
+        if (value == nullptr || value[0] == '\0') return true;
+        if (placeholder1 != nullptr && strcmp(value, placeholder1) == 0) return true;
+        if (placeholder2 != nullptr && strcmp(value, placeholder2) == 0) return true;
+        return false;
+    }
+
+    bool hasConfiguredDeviceApiKey() const {
+#ifdef DEVICE_API_KEY
+        return !isPlaceholderOrEmpty(DEVICE_API_KEY, "YOUR_DEVICE_API_KEY", "your-device-api-key-here");
+#else
+        return false;
+#endif
+    }
+
     int sendPost(const String &url, const String &payload) {
+        if (!hasConfiguredDeviceApiKey()) {
+            Serial.println("[AUTH] DEVICE_API_KEY ausente ou placeholder em config_secrets.h. Requisicao bloqueada.");
+            return 401;
+        }
         HTTPClient http;
         http.begin(url);
         http.addHeader("Content-Type", "application/json");
         http.setTimeout(_httpTimeoutMs);
-#ifdef DEVICE_API_KEY
         http.addHeader("X-Device-Key", DEVICE_API_KEY);
-#endif
         int code = http.POST(payload);
         http.end();
         return code;
     }
 
     TransportStatus sendChairPress(const String &url, const String &payload, LedController &led) {
+        if (!hasConfiguredDeviceApiKey()) {
+            Serial.println(">>> [AUTH FALHA] DEVICE_API_KEY nao configurada (placeholder detectado).");
+            Serial.println("    Configure DEVICE_API_KEY em config_secrets.h antes de operar.");
+            led.triggerError();
+            return STATUS_AUTH_FAILURE;
+        }
+
         unsigned long windowStartTime = millis();
         int attempt = 1;
         const int maxAttempts = MAX_RETRY_ATTEMPTS;

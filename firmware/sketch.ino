@@ -32,7 +32,7 @@
 #include "config.h"
 #include "DeviceIdentity.h"
 #include "LedController.h"
-#include "NetworkManager.h"
+#include "ArenaNetworkManager.h"
 #include "ButtonController.h"
 #include "HttpTransport.h"
 #include "Telemetry.h"
@@ -42,14 +42,14 @@
 // -----------------------------------------------------------------------------
 // INSTÂNCIAS DOS CONTROLADORES MODULARES
 // -----------------------------------------------------------------------------
-DeviceIdentity   identity;
-LedController    led;
-NetworkManager   network;
-ButtonController button;
-HttpTransport    transport;
-TelemetryManager telemetry;
-HandshakeManager handshake;
-HeartbeatManager heartbeat;
+DeviceIdentity      identity;
+LedController       led;
+ArenaNetworkManager network;
+ButtonController    button;
+HttpTransport       transport;
+TelemetryManager    telemetry;
+HandshakeManager    handshake;
+HeartbeatManager    heartbeat;
 
 String backendBaseUrl;
 bool wasWifiDisconnected = false;
@@ -81,6 +81,18 @@ void setup() {
     // 2. Inicialização da Identidade Estruturada do Dispositivo
     initDeviceIdentity(identity, CHAIR_ID, FIRMWARE_VERSION, HARDWARE_REVISION);
 
+    // 2.1 Validação explícita de configuração local (sem expor secrets)
+    if (HttpTransport::isPlaceholderOrEmpty(WIFI_SSID, "YOUR_WIFI_SSID")) {
+        Serial.println("[CONFIG][AVISO] WIFI_SSID esta usando placeholder padrao. Defina em config_secrets.h.");
+    }
+    bool deviceKeyValid = transport.hasConfiguredDeviceApiKey();
+    if (!deviceKeyValid) {
+        Serial.println("[CONFIG][ERRO] DEVICE_API_KEY ausente ou usando placeholder em config_secrets.h.");
+        Serial.println("               Copie config_secrets.h.example -> config_secrets.h e defina ARENA_DEVICE_API_KEY.");
+        network.setState(NET_AUTH_ERROR);
+        led.triggerError();
+    }
+
     // 3. Conexão à Rede Wi-Fi Local (2.4 GHz)
     network.init(BACKEND_PORT, BACKEND_PATH);
     bool wifiOk = network.connectWiFi(WIFI_SSID, WIFI_PASSWORD, led);
@@ -90,20 +102,26 @@ void setup() {
         bool hostResolved = network.resolveBackendHost(MDNS_TARGET_HOST, BACKEND_FALLBACK_IP, MDNS_TIMEOUT_MS, identity.deviceTag);
         if (hostResolved) {
             backendBaseUrl = network.getBackendBaseURL();
-            network.setState(NET_REGISTERING);
-
-            // 5. Handshake com Device Registry (ADR-029)
-            bool handshakeOk = handshake.performHandshake(backendBaseUrl, identity, transport);
-            if (handshakeOk) {
-                network.setState(NET_READY);
-                heartbeat.enable();
-                Serial.println("[HANDSHAKE] Device Registry ativo. Heartbeat habilitado.");
-            } else if (handshake.isAuthRejected()) {
+            if (!deviceKeyValid) {
                 network.setState(NET_AUTH_ERROR);
                 led.triggerError();
+                Serial.println("[AUTH] Handshake bloqueado: configure DEVICE_API_KEY antes de operar.");
             } else {
-                network.setState(NET_OFFLINE);
-                Serial.println("[HANDSHAKE] Backend indisponivel no boot. Tentara registrar ao recuperar link.");
+                network.setState(NET_REGISTERING);
+
+                // 5. Handshake com Device Registry (ADR-029)
+                bool handshakeOk = handshake.performHandshake(backendBaseUrl, identity, transport);
+                if (handshakeOk) {
+                    network.setState(NET_READY);
+                    heartbeat.enable();
+                    Serial.println("[HANDSHAKE] Device Registry ativo. Heartbeat habilitado.");
+                } else if (handshake.isAuthRejected()) {
+                    network.setState(NET_AUTH_ERROR);
+                    led.triggerError();
+                } else {
+                    network.setState(NET_OFFLINE);
+                    Serial.println("[HANDSHAKE] Backend indisponivel no boot. Tentara registrar ao recuperar link.");
+                }
             }
         }
     } else {
@@ -152,9 +170,12 @@ void loop() {
         return;
     }
 
-    if (wasWifiDisconnected || (!handshake.isReady() && !handshake.isAuthRejected() && network.getState() != NET_READY)) {
+    if (wasWifiDisconnected || (!handshake.isReady() && !handshake.isAuthRejected() && network.getState() != NET_READY && network.getState() != NET_AUTH_ERROR)) {
         wasWifiDisconnected = false;
-        if (network.resolveBackendHost(MDNS_TARGET_HOST, BACKEND_FALLBACK_IP, MDNS_TIMEOUT_MS, identity.deviceTag)) {
+        if (!transport.hasConfiguredDeviceApiKey()) {
+            network.setState(NET_AUTH_ERROR);
+            led.triggerError();
+        } else if (network.resolveBackendHost(MDNS_TARGET_HOST, BACKEND_FALLBACK_IP, MDNS_TIMEOUT_MS, identity.deviceTag)) {
             backendBaseUrl = network.getBackendBaseURL();
             network.setState(NET_REGISTERING);
             if (handshake.performHandshake(backendBaseUrl, identity, transport)) {

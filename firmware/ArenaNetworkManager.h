@@ -6,8 +6,9 @@
 #include "LedController.h"
 
 // =============================================================================
-// ARENA VOICE — NETWORK MANAGER (FW-01 / ADR-028 / ADR-029)
+// ARENA VOICE — ARENA NETWORK MANAGER (FW-01 / ADR-028 / ADR-029)
 // Máquina de Estados de Rede, Resolução mDNS (arena-voice.local / _arena-voice._tcp) e Fallback IP
+// Renomeada para ArenaNetworkManager para compatibilidade com ESP32 Core 3.x (que define NetworkManager em Network.h).
 // =============================================================================
 
 enum DeviceNetworkState {
@@ -20,7 +21,7 @@ enum DeviceNetworkState {
     NET_OFFLINE
 };
 
-class NetworkManager {
+class ArenaNetworkManager {
 private:
     IPAddress _resolvedIP;
     bool _isMdnsResolved;
@@ -30,7 +31,7 @@ private:
     DeviceNetworkState _state;
 
 public:
-    NetworkManager()
+    ArenaNetworkManager()
         : _isMdnsResolved(false),
           _isFallbackActive(false),
           _backendPort(5000),
