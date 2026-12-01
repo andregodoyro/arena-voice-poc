@@ -23,30 +23,34 @@ if exist "%ENV_FILE%" (
     )
 )
 
-rem 1. Encerrar Frontend iniciado pela automacao
+rem 1. Encerrar Frontend apenas se iniciado pela automacao
 if exist "%RUNTIME_DIR%\frontend.started" (
-    echo [INFO] Encerrando Frontend ^(porta 5173^)...
-    taskkill /FI "WINDOWTITLE eq ArenaVoice-Frontend*" /T /F >nul 2>&1
-    for /f "tokens=5" %%P in ('netstat -ano 2^>nul ^| findstr /R /C:":5173 .*LISTENING"') do (
-        taskkill /PID %%P /T /F >nul 2>&1
+    echo [INFO] Encerrando Frontend iniciado pelo start-arena.cmd...
+    if exist "%RUNTIME_DIR%\frontend.pid" (
+        set /p FE_PID=<"%RUNTIME_DIR%\frontend.pid"
+        if defined FE_PID taskkill /PID !FE_PID! /T /F >nul 2>&1
+        del /q "%RUNTIME_DIR%\frontend.pid" 2>nul
     )
+    taskkill /FI "WINDOWTITLE eq ArenaVoice-Frontend*" /T /F >nul 2>&1
     del /q "%RUNTIME_DIR%\frontend.started" 2>nul
-    echo [PASS] Frontend encerrado.
+    echo [OK]   Frontend encerrado.
 ) else (
-    echo [INFO] Frontend nao possui sessao registrada por start-arena.cmd.
+    echo [INFO] Frontend nao possui sessao registrada por start-arena.cmd; mantido intacto.
 )
 
-rem 2. Encerrar Backend iniciado pela automacao
+rem 2. Encerrar Backend apenas se iniciado pela automacao
 if exist "%RUNTIME_DIR%\backend.started" (
-    echo [INFO] Encerrando Backend ^(porta 5000^)...
-    taskkill /FI "WINDOWTITLE eq ArenaVoice-Backend*" /T /F >nul 2>&1
-    for /f "tokens=5" %%P in ('netstat -ano 2^>nul ^| findstr /R /C:":5000 .*LISTENING"') do (
-        taskkill /PID %%P /T /F >nul 2>&1
+    echo [INFO] Encerrando Backend iniciado pelo start-arena.cmd...
+    if exist "%RUNTIME_DIR%\backend.pid" (
+        set /p BE_PID=<"%RUNTIME_DIR%\backend.pid"
+        if defined BE_PID taskkill /PID !BE_PID! /T /F >nul 2>&1
+        del /q "%RUNTIME_DIR%\backend.pid" 2>nul
     )
+    taskkill /FI "WINDOWTITLE eq ArenaVoice-Backend*" /T /F >nul 2>&1
     del /q "%RUNTIME_DIR%\backend.started" 2>nul
-    echo [PASS] Backend encerrado.
+    echo [OK]   Backend encerrado.
 ) else (
-    echo [INFO] Backend nao possui sessao registrada por start-arena.cmd.
+    echo [INFO] Backend nao possui sessao registrada por start-arena.cmd; mantido intacto.
 )
 
 rem 3. Encerrar PostgreSQL apenas se foi iniciado por start-arena.cmd
@@ -59,7 +63,7 @@ if exist "%RUNTIME_DIR%\postgres.started_by_arena" (
     if defined PG_CTL_CMD if defined PG_DATA_DIR (
         echo [INFO] Encerrando PostgreSQL Portable iniciado pela automacao...
         "!PG_CTL_CMD!" -D "!PG_DATA_DIR!" stop -m fast >nul 2>&1
-        echo [PASS] PostgreSQL encerrado com seguranca.
+        echo [OK]   PostgreSQL encerrado com seguranca.
     ) else (
         echo [WARN] pg_ctl.exe ou pasta data nao localizada para parar o PostgreSQL.
     )
