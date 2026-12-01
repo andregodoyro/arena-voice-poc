@@ -21,6 +21,7 @@ public class ArenaDbContext : DbContext
     public DbSet<SoundLibraryItem> SoundLibrary => Set<SoundLibraryItem>();
     public DbSet<SoundEventMapping> SoundEventMappings => Set<SoundEventMapping>();
     public DbSet<DeviceRegistration> DeviceRegistrations => Set<DeviceRegistration>();
+    public DbSet<SecurityApiKey> SecurityApiKeys => Set<SecurityApiKey>();
 
     protected override void OnModelCreating(ModelBuilder modelBuilder)
     {

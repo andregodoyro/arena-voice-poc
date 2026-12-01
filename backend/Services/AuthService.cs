@@ -34,6 +34,16 @@ public sealed class AuthService : IAuthService
     private static readonly TimeSpan FailureWindow = TimeSpan.FromMinutes(5);
     private static readonly TimeSpan LockoutDuration = TimeSpan.FromMinutes(5);
 
+    // Cache em memória dos hashes de SecurityApiKey (atualizado no startup e em rotações/revogações)
+    private sealed record CachedSecurityKeys(
+        IReadOnlyList<string> ActiveOrGraceHashes,
+        IReadOnlySet<string> RevokedHashes,
+        bool HasDbActiveKey,
+        bool HasDbGraceKey,
+        string? ActiveHint
+    );
+    private volatile CachedSecurityKeys _cachedKeys = new(Array.Empty<string>(), new HashSet<string>(StringComparer.OrdinalIgnoreCase), false, false, null);
+
     public AuthService(
         IOptions<AuthOptions> options,
         IAuditEventPublisher auditPublisher,
@@ -78,13 +88,18 @@ public sealed class AuthService : IAuthService
     public bool IsDeviceKeyRequired()
     {
         var key = ResolveDeviceApiKey();
-        return _options.RequireDeviceKey || !string.IsNullOrWhiteSpace(key);
+        return _options.RequireDeviceKey || !string.IsNullOrWhiteSpace(key) || _cachedKeys.HasDbActiveKey;
     }
 
     public bool ValidateDeviceKey(string? providedKey)
     {
-        var expected = ResolveDeviceApiKey();
-        if (string.IsNullOrWhiteSpace(expected))
+        var snapshot = _cachedKeys;
+        var (envKey, _) = ResolveDeviceApiKeyWithSource();
+        var envHash = string.IsNullOrWhiteSpace(envKey) ? null : ComputeSha256(envKey.Trim());
+        var envUsable = !string.IsNullOrWhiteSpace(envKey) &&
+                        (envHash == null || !snapshot.RevokedHashes.Contains(envHash));
+
+        if (!envUsable && snapshot.ActiveOrGraceHashes.Count == 0)
         {
             return !_options.RequireDeviceKey;
         }
@@ -94,17 +109,101 @@ public sealed class AuthService : IAuthService
             return false;
         }
 
-        var expectedBytes = Encoding.UTF8.GetBytes(expected);
-        var providedBytes = Encoding.UTF8.GetBytes(providedKey.Trim());
-        return expectedBytes.Length == providedBytes.Length &&
-               CryptographicOperations.FixedTimeEquals(expectedBytes, providedBytes);
+        var trimmed = providedKey.Trim();
+        var providedHashBytes = Encoding.UTF8.GetBytes(ComputeSha256(trimmed));
+
+        foreach (var candidateHash in snapshot.ActiveOrGraceHashes)
+        {
+            var expectedHashBytes = Encoding.UTF8.GetBytes(candidateHash);
+            if (expectedHashBytes.Length == providedHashBytes.Length &&
+                CryptographicOperations.FixedTimeEquals(expectedHashBytes, providedHashBytes))
+            {
+                return true;
+            }
+        }
+
+        if (envUsable && !string.IsNullOrWhiteSpace(envKey))
+        {
+            var expectedBytes = Encoding.UTF8.GetBytes(envKey.Trim());
+            var providedBytes = Encoding.UTF8.GetBytes(trimmed);
+            if (expectedBytes.Length == providedBytes.Length &&
+                CryptographicOperations.FixedTimeEquals(expectedBytes, providedBytes))
+            {
+                return true;
+            }
+        }
+
+        return false;
     }
 
-    private string ResolveDeviceApiKey()
+    public async Task RefreshDeviceKeyCacheAsync(CancellationToken cancellationToken = default)
     {
-        return Environment.GetEnvironmentVariable("ARENA_DEVICE_API_KEY")
-            ?? Environment.GetEnvironmentVariable("ArenaAuth__DeviceApiKey")
-            ?? _options.DeviceApiKey;
+        if (_dbFactory == null) return;
+
+        try
+        {
+            await using var db = await _dbFactory.CreateDbContextAsync(cancellationToken);
+            var keys = await db.SecurityApiKeys.AsNoTracking().ToListAsync(cancellationToken);
+
+            var activeOrGrace = keys
+                .Where(k => !k.IsRevoked && (k.IsActive || k.IsGracePrevious))
+                .Select(k => k.KeyHash)
+                .ToList();
+
+            var revoked = keys
+                .Where(k => k.IsRevoked)
+                .Select(k => k.KeyHash)
+                .ToHashSet(StringComparer.OrdinalIgnoreCase);
+
+            var active = keys.FirstOrDefault(k => k.IsActive && !k.IsRevoked);
+            var hasGrace = keys.Any(k => k.IsGracePrevious && !k.IsRevoked);
+
+            _cachedKeys = new CachedSecurityKeys(
+                activeOrGrace,
+                revoked,
+                active != null,
+                hasGrace,
+                active?.KeyHint
+            );
+        }
+        catch (Exception ex)
+        {
+            _logger.LogWarning(ex, "AuthService: não foi possível carregar cache de security_api_keys.");
+        }
+    }
+
+    public DeviceKeyRuntimeSnapshot GetDeviceKeyRuntimeSnapshot()
+    {
+        var snapshot = _cachedKeys;
+        var (envKey, envSource) = ResolveDeviceApiKeyWithSource();
+        var hasEnv = !string.IsNullOrWhiteSpace(envKey);
+        var envHash = hasEnv ? ComputeSha256(envKey!.Trim()) : null;
+        var envRevoked = envHash != null && snapshot.RevokedHashes.Contains(envHash);
+
+        return new DeviceKeyRuntimeSnapshot(
+            HasEnvKey: hasEnv,
+            EnvSource: envSource,
+            EnvKeyHash: envHash,
+            EnvKeyRevoked: envRevoked,
+            HasDbActiveKey: snapshot.HasDbActiveKey,
+            HasDbGraceKey: snapshot.HasDbGraceKey,
+            ActiveKeyHint: snapshot.ActiveHint
+        );
+    }
+
+    private string ResolveDeviceApiKey() => ResolveDeviceApiKeyWithSource().Value;
+
+    private (string Value, string Source) ResolveDeviceApiKeyWithSource()
+    {
+        var envPrimary = Environment.GetEnvironmentVariable("ARENA_DEVICE_API_KEY");
+        if (!string.IsNullOrWhiteSpace(envPrimary)) return (envPrimary, "ENV:ARENA_DEVICE_API_KEY");
+
+        var envAlt = Environment.GetEnvironmentVariable("ArenaAuth__DeviceApiKey");
+        if (!string.IsNullOrWhiteSpace(envAlt)) return (envAlt, "ENV:ArenaAuth__DeviceApiKey");
+
+        if (!string.IsNullOrWhiteSpace(_options.DeviceApiKey)) return (_options.DeviceApiKey, "CONFIG:ArenaAuth:DeviceApiKey");
+
+        return (string.Empty, "NONE");
     }
 
     public async Task EnsureSeedUsersAsync(CancellationToken cancellationToken = default)
@@ -113,12 +212,35 @@ public sealed class AuthService : IAuthService
         var adminPass = Environment.GetEnvironmentVariable("ARENA_ADMIN_PASSWORD") ?? _options.SeedAdminPassword;
         var adminName = Environment.GetEnvironmentVariable("ARENA_ADMIN_NAME") ?? _options.SeedAdminName;
 
+        var isStrictProduction = string.Equals(Environment.GetEnvironmentVariable("ASPNETCORE_ENVIRONMENT"), "Production", StringComparison.OrdinalIgnoreCase)
+                              || !string.IsNullOrWhiteSpace(Environment.GetEnvironmentVariable("RENDER"));
+
+        var opPassEnv = Environment.GetEnvironmentVariable("ARENA_OPERATOR_PASSWORD");
+        var viewerPassEnv = Environment.GetEnvironmentVariable("ARENA_VIEWER_PASSWORD");
+
         var seedList = new List<(string Id, string Name, string Email, string Password, UserRole Role)>
         {
-            ("usr-admin-01", adminName, adminEmail, adminPass, UserRole.Admin),
-            ("usr-operator-01", "Operador Mesa Técnica", "operator@arenavoice.local", Environment.GetEnvironmentVariable("ARENA_OPERATOR_PASSWORD") ?? "ArenaOperator@2026", UserRole.Operator),
-            ("usr-viewer-01", "Visualizador Palco", "viewer@arenavoice.local", Environment.GetEnvironmentVariable("ARENA_VIEWER_PASSWORD") ?? "ArenaViewer@2026", UserRole.Viewer)
+            ("usr-admin-01", adminName, adminEmail, adminPass, UserRole.Admin)
         };
+
+        // Em Produção estrita, só cria contas Operator/Viewer seed se as senhas forem explicitamente definidas via ambiente.
+        // Em Desenvolvimento/Teste local, mantém compatibilidade com suítes automatizadas, registrando alerta se padrão POC estiver ativo.
+        if (!isStrictProduction || !string.IsNullOrWhiteSpace(opPassEnv))
+        {
+            seedList.Add(("usr-operator-01", "Operador Mesa Técnica", "operator@arenavoice.local",
+                !string.IsNullOrWhiteSpace(opPassEnv) ? opPassEnv : "ArenaOperator@2026", UserRole.Operator));
+        }
+
+        if (!isStrictProduction || !string.IsNullOrWhiteSpace(viewerPassEnv))
+        {
+            seedList.Add(("usr-viewer-01", "Visualizador Palco", "viewer@arenavoice.local",
+                !string.IsNullOrWhiteSpace(viewerPassEnv) ? viewerPassEnv : "ArenaViewer@2026", UserRole.Viewer));
+        }
+
+        if (!isStrictProduction && (string.IsNullOrWhiteSpace(opPassEnv) || string.IsNullOrWhiteSpace(viewerPassEnv)))
+        {
+            _logger.LogWarning("⚠️ AuthService: Contas Operator/Viewer locais usando senha padrão de desenvolvimento. Defina ARENA_OPERATOR_PASSWORD e ARENA_VIEWER_PASSWORD no .env para hardening.");
+        }
 
         if (_dbFactory == null)
         {
@@ -166,6 +288,84 @@ public sealed class AuthService : IAuthService
             await db.SaveChangesAsync(cancellationToken);
             _logger.LogInformation("✅ AuthService: {Count} usuário(s) iniciais semeados no PostgreSQL.", added);
         }
+
+        await RefreshDeviceKeyCacheAsync(cancellationToken);
+    }
+
+    public async Task<(bool Success, string Message)> BootstrapAdminAsync(
+        string email, string password, string? name = null, CancellationToken cancellationToken = default)
+    {
+        return await CreateOrResetLocalUserCliAsync(email, password, UserRole.Admin, name ?? "Administrador Arena", cancellationToken);
+    }
+
+    public async Task<(bool Success, string Message)> CreateOrResetLocalUserCliAsync(
+        string email, string password, UserRole role, string? name = null, CancellationToken cancellationToken = default)
+    {
+        if (string.IsNullOrWhiteSpace(email) || !email.Contains('@'))
+            return (false, "E-mail inválido.");
+        if (string.IsNullOrWhiteSpace(password) || password.Length < 8)
+            return (false, "A senha deve ter no mínimo 8 caracteres.");
+        if (_dbFactory == null)
+            return (false, "Bootstrap CLI requer ARENA_STORAGE_ENGINE=postgres.");
+
+        var normalizedEmail = email.Trim().ToLowerInvariant();
+        var displayName = string.IsNullOrWhiteSpace(name) ? $"{role} Arena" : name.Trim();
+
+        await using var db = await _dbFactory.CreateDbContextAsync(cancellationToken);
+        var existing = await db.Users.FirstOrDefaultAsync(u => u.Email == normalizedEmail, cancellationToken);
+        var now = DateTimeOffset.UtcNow;
+
+        if (existing != null)
+        {
+            existing.PasswordHash = BCrypt.Net.BCrypt.HashPassword(password, workFactor: 11);
+            existing.Role = role;
+            existing.IsActive = true;
+            if (!string.IsNullOrWhiteSpace(name)) existing.Name = displayName;
+            existing.RefreshTokenHash = null;
+            existing.RefreshTokenExpiresAt = null;
+            existing.UpdatedAt = now;
+            await db.SaveChangesAsync(cancellationToken);
+
+            db.AuditEvents.Add(new AuditEvent
+            {
+                EventType = "ADMIN_BOOTSTRAP_EXECUTED",
+                AggregateType = "User",
+                AggregateId = existing.Id,
+                ActorType = ActorType.System,
+                ActorName = "LocalCLI",
+                OccurredAt = now,
+                Success = true,
+                Payload = System.Text.Json.JsonSerializer.Serialize(new { action = "reset", email = normalizedEmail, role = role.ToString() })
+            });
+            await db.SaveChangesAsync(cancellationToken);
+            return (true, $"Credenciais redefinidas e conta ativada para '{normalizedEmail}' (role: {role}).");
+        }
+
+        var user = new User
+        {
+            Id = $"usr-{Guid.NewGuid():N}"[..20],
+            Name = displayName,
+            Email = normalizedEmail,
+            PasswordHash = BCrypt.Net.BCrypt.HashPassword(password, workFactor: 11),
+            Role = role,
+            IsActive = true,
+            CreatedAt = now,
+            UpdatedAt = now
+        };
+        db.Users.Add(user);
+        db.AuditEvents.Add(new AuditEvent
+        {
+            EventType = "ADMIN_BOOTSTRAP_EXECUTED",
+            AggregateType = "User",
+            AggregateId = user.Id,
+            ActorType = ActorType.System,
+            ActorName = "LocalCLI",
+            OccurredAt = now,
+            Success = true,
+            Payload = System.Text.Json.JsonSerializer.Serialize(new { action = "created", email = normalizedEmail, role = role.ToString() })
+        });
+        await db.SaveChangesAsync(cancellationToken);
+        return (true, $"Usuário '{normalizedEmail}' criado com sucesso (role: {role}).");
     }
 
     public async Task<AuthOperationResult> AuthenticateAsync(string email, string password, string? sourceIp, CancellationToken cancellationToken = default)

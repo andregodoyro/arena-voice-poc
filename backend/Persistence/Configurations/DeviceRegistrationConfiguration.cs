@@ -17,6 +17,9 @@ public class DeviceRegistrationConfiguration : IEntityTypeConfiguration<DeviceRe
         builder.Property(d => d.FirmwareVersion).HasMaxLength(20);
         builder.Property(d => d.HardwareRevision).HasMaxLength(50);
         builder.Property(d => d.Status).HasMaxLength(20).HasDefaultValue("PENDING");
+        builder.Property(d => d.AuthStatus).HasMaxLength(30).HasDefaultValue("PENDING");
+        builder.Property(d => d.IsRevoked).IsRequired().HasDefaultValue(false);
+        builder.Property(d => d.Notes).HasMaxLength(250);
         builder.Property(d => d.IpAddress).HasMaxLength(45);
         builder.HasIndex(d => d.MacAddress).IsUnique();
         builder.HasIndex(d => d.ChairId);

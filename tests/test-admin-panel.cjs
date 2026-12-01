@@ -21,6 +21,7 @@ const ADMIN_EMAIL    = process.env.ARENA_ADMIN_EMAIL    || 'admin@arenavoice.loc
 const ADMIN_PASSWORD = process.env.ARENA_ADMIN_PASSWORD || 'ArenaAdmin@2026';
 const OPERATOR_EMAIL    = 'operator@arenavoice.local';
 const OPERATOR_PASSWORD = process.env.ARENA_OPERATOR_PASSWORD || 'ArenaOperator@2026';
+const TEMP_DEVICE_KEY   = `p2-temp-key-${Date.now()}`;
 
 let passed = 0;
 let failed = 0;
@@ -79,6 +80,7 @@ async function runTests() {
       ...process.env,
       PORT: String(PORT),
       ARENA_STORAGE_ENGINE: 'postgres',
+      ARENA_DEVICE_API_KEY: TEMP_DEVICE_KEY,
       DOTNET_CLI_TELEMETRY_OPTOUT: '1',
     },
     stdio: 'ignore',
@@ -272,6 +274,99 @@ async function runTests() {
     } else {
       assert(false, 'Não foi possível obter ID do Admin para teste de auto-desativação');
     }
+
+    // ── 11. P2: Central de Segurança, Dispositivos & Rotação de Chave ─────
+    console.log('\n── [11] P2: Central de Segurança, Dispositivos & Rotação ────');
+    const secNoAuth = await req('/api/admin/security/overview');
+    assert(secNoAuth.status === 401, 'GET /api/admin/security/overview sem token → 401');
+
+    const secOp = await req('/api/admin/security/overview', {
+      headers: { Authorization: `Bearer ${operatorToken}` },
+    });
+    assert(secOp.status === 403, 'GET /api/admin/security/overview com Operator → 403');
+
+    const secOverview = await req('/api/admin/security/overview', {
+      headers: { Authorization: `Bearer ${adminToken}` },
+    });
+    assert(secOverview.status === 200, 'GET /api/admin/security/overview com Admin → 200 OK');
+    assert(secOverview.body?.postgresConnected === true, 'Overview confirma PostgreSQL conectado');
+    assert(!JSON.stringify(secOverview.body).includes(TEMP_DEVICE_KEY), 'Overview NÃO expõe valor bruto da Device API Key');
+
+    const testMac = 'DE:AD:BE:EF:00:99';
+    const provDev = await req('/api/admin/devices', {
+      method: 'POST',
+      headers: authHeader(adminToken),
+      body: JSON.stringify({ chairId: 5, macAddress: testMac, deviceTag: 'CHAIR-05-TEST', notes: 'P2 test' }),
+    });
+    assert(provDev.status === 200 && provDev.body?.macAddress === testMac, 'POST /api/admin/devices provisiona dispositivo');
+    const devId = provDev.body?.id;
+
+    const revDev = await req(`/api/admin/devices/${devId}/revoke`, {
+      method: 'POST',
+      headers: { Authorization: `Bearer ${adminToken}` },
+    });
+    assert(revDev.status === 200 && revDev.body?.isRevoked === true, 'POST /api/admin/devices/{id}/revoke revoga dispositivo');
+
+    const revokedHandshake = await req('/api/devices/initialize', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', 'X-Device-Key': TEMP_DEVICE_KEY },
+      body: JSON.stringify({
+        chairId: 5, macAddress: testMac, deviceTag: 'CHAIR-05-TEST',
+        firmwareVersion: 'v0.6.0', hardwareRevision: 'TEST',
+      }),
+    });
+    assert(revokedHandshake.status === 401, 'Dispositivo revogado é bloqueado no handshake (401)');
+
+    const restDev = await req(`/api/admin/devices/${devId}/restore`, {
+      method: 'POST',
+      headers: { Authorization: `Bearer ${adminToken}` },
+    });
+    assert(restDev.status === 200 && restDev.body?.isRevoked === false, 'POST /api/admin/devices/{id}/restore reautoriza dispositivo');
+
+    const rotRes = await req('/api/admin/security/device-key/rotate', {
+      method: 'POST',
+      headers: authHeader(adminToken),
+      body: JSON.stringify({ keepPreviousInGrace: true, label: 'Teste P2' }),
+    });
+    assert(rotRes.status === 200 && typeof rotRes.body?.generatedKey === 'string' && rotRes.body.generatedKey.startsWith('avk_'),
+      'POST /api/admin/security/device-key/rotate gera chave avk_* com exibição única');
+    const rotatedKey = rotRes.body?.generatedKey;
+
+    const graceOldInit = await req('/api/devices/initialize', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', 'X-Device-Key': TEMP_DEVICE_KEY },
+      body: JSON.stringify({
+        chairId: 5, macAddress: testMac, deviceTag: 'CHAIR-05-TEST',
+        firmwareVersion: 'v0.6.0', hardwareRevision: 'TEST',
+      }),
+    });
+    assert(graceOldInit.status === 200, 'Em Grace Mode, chave anterior ainda autentica ESP32 (200)');
+
+    const newKeyInit = await req('/api/devices/initialize', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', 'X-Device-Key': rotatedKey },
+      body: JSON.stringify({
+        chairId: 5, macAddress: testMac, deviceTag: 'CHAIR-05-TEST',
+        firmwareVersion: 'v0.6.0', hardwareRevision: 'TEST',
+      }),
+    });
+    assert(newKeyInit.status === 200, 'Nova chave rotacionada autentica ESP32 (200)');
+
+    const revPrev = await req('/api/admin/security/device-key/revoke-previous', {
+      method: 'POST',
+      headers: { Authorization: `Bearer ${adminToken}` },
+    });
+    assert(revPrev.status === 200 && revPrev.body?.revokedCount >= 1, 'POST /revoke-previous revoga chave anterior');
+
+    const blockedOldInit = await req('/api/devices/initialize', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', 'X-Device-Key': TEMP_DEVICE_KEY },
+      body: JSON.stringify({
+        chairId: 5, macAddress: testMac, deviceTag: 'CHAIR-05-TEST',
+        firmwareVersion: 'v0.6.0', hardwareRevision: 'TEST',
+      }),
+    });
+    assert(blockedOldInit.status === 401, 'Após revogar chave anterior, ela é bloqueada (401)');
 
     // ── Limpeza ───────────────────────────────────────────────────────────
     if (createdUserId) {

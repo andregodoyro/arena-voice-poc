@@ -192,6 +192,7 @@ builder.Services.AddArenaAuthenticationAndAuthorization(builder.Configuration);
 // ADMIN USER SERVICE — PAINEL ADMINISTRATIVO DE USUÁRIOS (MILESTONE 5I)
 // =========================================================================
 builder.Services.AddScoped<IAdminUserService, AdminUserService>();
+builder.Services.AddScoped<IAdminSecurityService, AdminSecurityService>();
 builder.Services.AddScoped<ISoundLibraryService, SoundLibraryService>();
 builder.Services.AddScoped<IDeviceRegistryService, DeviceRegistryService>();
 builder.Services.AddHostedService<DeviceOfflineMonitorService>();
@@ -306,6 +307,43 @@ app.Use(async (context, next) =>
 // Validação de inicialização e aplicação automática de migrações no boot
 var logger = app.Services.GetRequiredService<ILoggerFactory>().CreateLogger("DatabaseStartup");
 DatabaseStartupValidator.ValidateAndMigrate(app.Services, logger);
+
+// Modo CLI administrativo local (Bootstrap / Recuperação sem endpoints públicos e sem SQL manual)
+if (args.Any(a => a.Equals("--admin-bootstrap", StringComparison.OrdinalIgnoreCase) ||
+                  a.Equals("--create-user", StringComparison.OrdinalIgnoreCase)))
+{
+    static string? ReadCliArg(string[] cliArgs, string flag)
+    {
+        for (int i = 0; i < cliArgs.Length - 1; i++)
+        {
+            if (cliArgs[i].Equals(flag, StringComparison.OrdinalIgnoreCase))
+                return cliArgs[i + 1];
+        }
+        return null;
+    }
+
+    var cliEmail = ReadCliArg(args, "--email") ?? Environment.GetEnvironmentVariable("ARENA_ADMIN_EMAIL") ?? "admin@arenavoice.local";
+    var cliPass = ReadCliArg(args, "--password") ?? Environment.GetEnvironmentVariable("ARENA_BOOTSTRAP_PASSWORD") ?? string.Empty;
+    var cliName = ReadCliArg(args, "--name");
+    var cliRoleRaw = ReadCliArg(args, "--role") ?? "Admin";
+
+    if (!Enum.TryParse<UserRole>(cliRoleRaw, ignoreCase: true, out var cliRole))
+    {
+        Console.Error.WriteLine($"[ERRO] Role inválida: '{cliRoleRaw}'. Use Admin, Operator ou Viewer.");
+        Environment.ExitCode = 1;
+        return;
+    }
+
+    var authSvc = app.Services.GetRequiredService<IAuthService>();
+    var (ok, msg) = args.Any(a => a.Equals("--admin-bootstrap", StringComparison.OrdinalIgnoreCase))
+        ? await authSvc.BootstrapAdminAsync(cliEmail, cliPass, cliName)
+        : await authSvc.CreateOrResetLocalUserCliAsync(cliEmail, cliPass, cliRole, cliName);
+
+    Console.WriteLine(ok ? $"[OK] {msg}" : $"[ERRO] {msg}");
+    Environment.ExitCode = ok ? 0 : 1;
+    return;
+}
+
 await app.Services.GetRequiredService<IAuthService>().EnsureSeedUsersAsync();
 using (var seedScope = app.Services.CreateScope())
 {
@@ -368,6 +406,7 @@ app.MapPut("/api/admin/users/{id}", async (string id, UpdateUserDto dto, IAdminU
     if (!result.Success)
     {
         if (result.NotFound) return Results.NotFound(new { error = result.ErrorMessage, id });
+        if (result.Forbidden) return Results.Json(new { error = result.ErrorMessage }, statusCode: StatusCodes.Status403Forbidden);
         if (result.Conflict) return Results.Conflict(new { error = result.ErrorMessage });
         return Results.BadRequest(new { error = result.ErrorMessage });
     }
@@ -400,7 +439,7 @@ app.MapPost("/api/admin/users/{id}/deactivate", async (string id, IAdminUserServ
     if (!result.Success)
     {
         if (result.NotFound) return Results.NotFound(new { error = result.ErrorMessage, id });
-        if (result.Forbidden) return Results.Forbid();
+        if (result.Forbidden) return Results.Json(new { error = result.ErrorMessage }, statusCode: StatusCodes.Status403Forbidden);
         return Results.BadRequest(new { error = result.ErrorMessage });
     }
 
@@ -420,6 +459,121 @@ app.MapPost("/api/admin/users/{id}/reset-password", async (string id, ResetPassw
             : Results.BadRequest(new { error = result.ErrorMessage });
 
     return Results.Ok(new { success = true, message = "Senha redefinida. Sessões anteriores foram invalidadas." });
+}).RequireAuthorization(EndpointSecurityExtensions.PolicyAdminOnly);
+
+// =========================================================================
+// CENTRAL DE SEGURANÇA, CREDENCIAIS & DISPOSITIVOS ADMIN (P2)
+// =========================================================================
+
+// GET /api/admin/security/overview — Visão geral real de segurança (sem expor secrets)
+app.MapGet("/api/admin/security/overview", async (IAdminSecurityService secSvc, HttpContext http) =>
+{
+    var overview = await secSvc.GetOverviewAsync(http.RequestAborted);
+    return Results.Ok(overview);
+}).RequireAuthorization(EndpointSecurityExtensions.PolicyAdminOnly);
+
+// POST /api/admin/security/device-key/rotate — Gera e rotaciona Device API Key (retorno único do segredo)
+app.MapPost("/api/admin/security/device-key/rotate", async (
+    RotateDeviceKeyRequestDto dto,
+    IAdminSecurityService secSvc,
+    HttpContext http) =>
+{
+    var actorId = http.User.FindFirst(System.Security.Claims.ClaimTypes.NameIdentifier)?.Value ?? "unknown";
+    var actorName = http.User.FindFirst(System.Security.Claims.ClaimTypes.Name)?.Value ?? "Admin";
+    var res = await secSvc.RotateDeviceApiKeyAsync(dto, actorId, actorName, http.RequestAborted);
+    return Results.Ok(res);
+}).RequireAuthorization(EndpointSecurityExtensions.PolicyAdminOnly);
+
+// POST /api/admin/security/device-key/revoke-previous — Encerra período de transição e revoga chave anterior
+app.MapPost("/api/admin/security/device-key/revoke-previous", async (
+    IAdminSecurityService secSvc,
+    HttpContext http) =>
+{
+    var actorId = http.User.FindFirst(System.Security.Claims.ClaimTypes.NameIdentifier)?.Value ?? "unknown";
+    var actorName = http.User.FindFirst(System.Security.Claims.ClaimTypes.Name)?.Value ?? "Admin";
+    var res = await secSvc.RevokePreviousDeviceKeysAsync(actorId, actorName, http.RequestAborted);
+    return Results.Ok(res);
+}).RequireAuthorization(EndpointSecurityExtensions.PolicyAdminOnly);
+
+// GET /api/admin/devices — Lista dispositivos ESP32 para administração
+app.MapGet("/api/admin/devices", async (IDeviceRegistryService deviceSvc, HttpContext http) =>
+{
+    var devices = await deviceSvc.GetAllDevicesAsync(http.RequestAborted);
+    return Results.Ok(devices);
+}).RequireAuthorization(EndpointSecurityExtensions.PolicyAdminOnly);
+
+// POST /api/admin/devices — Provisiona ou pré-registra um ESP32 (não dispara votação)
+app.MapPost("/api/admin/devices", async (
+    AdminRegisterDeviceDto dto,
+    IDeviceRegistryService deviceSvc,
+    IHubContext<ArenaPocHub> hubContext,
+    HttpContext http) =>
+{
+    try
+    {
+        var actorId = http.User.FindFirst(System.Security.Claims.ClaimTypes.NameIdentifier)?.Value ?? "unknown";
+        var actorName = http.User.FindFirst(System.Security.Claims.ClaimTypes.Name)?.Value ?? "Admin";
+        var device = await deviceSvc.RegisterOrProvisionDeviceAsync(dto, actorId, actorName, http.RequestAborted);
+        await hubContext.Clients.All.SendAsync("DeviceStatusUpdated", await deviceSvc.GetAllDevicesAsync(http.RequestAborted));
+        return Results.Ok(device);
+    }
+    catch (ArgumentException ex)
+    {
+        return Results.BadRequest(new { error = ex.Message });
+    }
+}).RequireAuthorization(EndpointSecurityExtensions.PolicyAdminOnly);
+
+// PUT /api/admin/devices/{id} — Atualiza vínculo de cadeira, tag ou notas
+app.MapPut("/api/admin/devices/{id}", async (
+    string id,
+    AdminUpdateDeviceDto dto,
+    IDeviceRegistryService deviceSvc,
+    IHubContext<ArenaPocHub> hubContext,
+    HttpContext http) =>
+{
+    try
+    {
+        var actorId = http.User.FindFirst(System.Security.Claims.ClaimTypes.NameIdentifier)?.Value ?? "unknown";
+        var actorName = http.User.FindFirst(System.Security.Claims.ClaimTypes.Name)?.Value ?? "Admin";
+        var device = await deviceSvc.UpdateDeviceAsync(id, dto, actorId, actorName, http.RequestAborted);
+        if (device is null) return Results.NotFound(new { error = "Dispositivo não encontrado.", id });
+        await hubContext.Clients.All.SendAsync("DeviceStatusUpdated", await deviceSvc.GetAllDevicesAsync(http.RequestAborted));
+        return Results.Ok(device);
+    }
+    catch (ArgumentException ex)
+    {
+        return Results.BadRequest(new { error = ex.Message });
+    }
+}).RequireAuthorization(EndpointSecurityExtensions.PolicyAdminOnly);
+
+// POST /api/admin/devices/{id}/revoke — Revoga autorização individual do dispositivo
+app.MapPost("/api/admin/devices/{id}/revoke", async (
+    string id,
+    IDeviceRegistryService deviceSvc,
+    IHubContext<ArenaPocHub> hubContext,
+    HttpContext http) =>
+{
+    var actorId = http.User.FindFirst(System.Security.Claims.ClaimTypes.NameIdentifier)?.Value ?? "unknown";
+    var actorName = http.User.FindFirst(System.Security.Claims.ClaimTypes.Name)?.Value ?? "Admin";
+    var device = await deviceSvc.RevokeDeviceAsync(id, actorId, actorName, http.RequestAborted);
+    if (device is null) return Results.NotFound(new { error = "Dispositivo não encontrado.", id });
+    await hubContext.Clients.All.SendAsync("DeviceStatusUpdated", await deviceSvc.GetAllDevicesAsync(http.RequestAborted));
+    return Results.Ok(device);
+}).RequireAuthorization(EndpointSecurityExtensions.PolicyAdminOnly);
+
+// POST /api/admin/devices/{id}/restore — Reautoriza dispositivo revogado para reprovisionamento
+app.MapPost("/api/admin/devices/{id}/restore", async (
+    string id,
+    IDeviceRegistryService deviceSvc,
+    IHubContext<ArenaPocHub> hubContext,
+    HttpContext http) =>
+{
+    var actorId = http.User.FindFirst(System.Security.Claims.ClaimTypes.NameIdentifier)?.Value ?? "unknown";
+    var actorName = http.User.FindFirst(System.Security.Claims.ClaimTypes.Name)?.Value ?? "Admin";
+    var device = await deviceSvc.RestoreDeviceAsync(id, actorId, actorName, http.RequestAborted);
+    if (device is null) return Results.NotFound(new { error = "Dispositivo não encontrado.", id });
+    await hubContext.Clients.All.SendAsync("DeviceStatusUpdated", await deviceSvc.GetAllDevicesAsync(http.RequestAborted));
+    return Results.Ok(device);
 }).RequireAuthorization(EndpointSecurityExtensions.PolicyAdminOnly);
 
 // Health check para Render e monitoramento de proxies
@@ -495,6 +649,10 @@ app.MapPost("/api/devices/initialize", async (
             serverTime = DateTimeOffset.UtcNow
         });
     }
+    catch (UnauthorizedAccessException)
+    {
+        return Results.Unauthorized();
+    }
     catch (ArgumentException ex)
     {
         return Results.BadRequest(new { error = ex.Message });
@@ -512,23 +670,30 @@ app.MapPost("/api/devices/heartbeat", async (
     if (!EndpointSecurityExtensions.IsHardwareOrOperatorAuthorized(http, authService))
         return Results.Unauthorized();
 
-    var device = await deviceSvc.HeartbeatAsync(dto, http.RequestAborted);
-    if (device is null)
-        return Results.NotFound(new { error = "Dispositivo não registrado. Execute /api/devices/initialize primeiro." });
-
-    await hubContext.Clients.All.SendAsync("DeviceHeartbeat", new
+    try
     {
-        chairId = device.ChairId,
-        deviceTag = device.DeviceTag,
-        macAddress = device.MacAddress,
-        status = device.Status,
-        rssiDbm = device.RssiDbm,
-        uptimeMs = device.UptimeMs,
-        lastSeenAt = device.LastSeenAt,
-        timestamp = DateTimeOffset.UtcNow
-    });
+        var device = await deviceSvc.HeartbeatAsync(dto, http.RequestAborted);
+        if (device is null)
+            return Results.NotFound(new { error = "Dispositivo não registrado. Execute /api/devices/initialize primeiro." });
 
-    return Results.Ok(new { status = "OK", chairId = device.ChairId, serverTime = DateTimeOffset.UtcNow });
+        await hubContext.Clients.All.SendAsync("DeviceHeartbeat", new
+        {
+            chairId = device.ChairId,
+            deviceTag = device.DeviceTag,
+            macAddress = device.MacAddress,
+            status = device.Status,
+            rssiDbm = device.RssiDbm,
+            uptimeMs = device.UptimeMs,
+            lastSeenAt = device.LastSeenAt,
+            timestamp = DateTimeOffset.UtcNow
+        });
+
+        return Results.Ok(new { status = "OK", chairId = device.ChairId, serverTime = DateTimeOffset.UtcNow });
+    }
+    catch (UnauthorizedAccessException)
+    {
+        return Results.Unauthorized();
+    }
 });
 
 // GET /api/devices — Lista todos os dispositivos registrados (Operator/Admin only)
@@ -565,6 +730,15 @@ app.MapPost("/api/chair-press", async (ChairPressRequest request, HttpContext ht
     if (!EndpointSecurityExtensions.IsHardwareOrOperatorAuthorized(http, authService))
     {
         return Results.Unauthorized();
+    }
+    if (!string.Equals(effectiveStorageEngine, "memory", StringComparison.OrdinalIgnoreCase) &&
+        !string.IsNullOrWhiteSpace(request.Mac))
+    {
+        var devSvc = http.RequestServices.GetService<IDeviceRegistryService>();
+        if (devSvc != null && await devSvc.IsMacRevokedAsync(request.Mac, http.RequestAborted))
+        {
+            return Results.Unauthorized();
+        }
     }
     int id = request.GetEffectiveChairId();
     var clientIp = http.Connection.RemoteIpAddress?.ToString() ?? "desconhecido";
@@ -2036,7 +2210,7 @@ Console.WriteLine("=============================================================
 app.Run();
 
 // Modelo do payload aceito
-public record ChairPressRequest(int? ChairId, int? SeatNumber, string? Source = null)
+public record ChairPressRequest(int? ChairId, int? SeatNumber, string? Source = null, string? Mac = null)
 {
     public int GetEffectiveChairId() => ChairId ?? SeatNumber ?? 0;
 }

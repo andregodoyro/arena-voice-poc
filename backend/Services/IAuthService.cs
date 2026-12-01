@@ -1,4 +1,5 @@
 using ArenaVoicePocBackend.Domain.DTOs;
+using ArenaVoicePocBackend.Domain.Enums;
 
 namespace ArenaVoicePocBackend.Services;
 
@@ -10,6 +11,16 @@ public sealed record AuthOperationResult(
     string? ErrorMessage = null
 );
 
+public sealed record DeviceKeyRuntimeSnapshot(
+    bool HasEnvKey,
+    string EnvSource,
+    string? EnvKeyHash,
+    bool EnvKeyRevoked,
+    bool HasDbActiveKey,
+    bool HasDbGraceKey,
+    string? ActiveKeyHint
+);
+
 public interface IAuthService
 {
     Task EnsureSeedUsersAsync(CancellationToken cancellationToken = default);
@@ -19,5 +30,9 @@ public interface IAuthService
     Task<UserProfileDto?> GetProfileAsync(string userId, CancellationToken cancellationToken = default);
     bool ValidateDeviceKey(string? providedKey);
     bool IsDeviceKeyRequired();
+    Task RefreshDeviceKeyCacheAsync(CancellationToken cancellationToken = default);
+    DeviceKeyRuntimeSnapshot GetDeviceKeyRuntimeSnapshot();
+    Task<(bool Success, string Message)> BootstrapAdminAsync(string email, string password, string? name = null, CancellationToken cancellationToken = default);
+    Task<(bool Success, string Message)> CreateOrResetLocalUserCliAsync(string email, string password, UserRole role, string? name = null, CancellationToken cancellationToken = default);
     void RecordUnauthorizedAttempt(string path, string method, string? sourceIp, string? actorId = null, string? reason = null);
 }

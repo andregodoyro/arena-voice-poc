@@ -31,3 +31,7 @@ services:
         sync: false # Chave para autenticacao dos dispositivos ESP32
       - key: ARENA_ADMIN_PASSWORD
         sync: false # Obrigatorio em Production (substitui senha seed padrao)
+      - key: ARENA_OPERATOR_PASSWORD
+        sync: false # Opcional; sem ela, operator@arenavoice.local nao e semeado com senha padrao em Production
+      - key: ARENA_VIEWER_PASSWORD
+        sync: false # Opcional; sem ela, viewer@arenavoice.local nao e semeado com senha padrao em Production

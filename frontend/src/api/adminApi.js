@@ -70,6 +70,48 @@ export const adminApi = {
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ newPassword }),
     }),
+
+  // ── Central de Segurança & Credenciais (P2) ──────────────────────────────
+  getSecurityOverview: () => request('/api/admin/security/overview'),
+
+  rotateDeviceKey: (data = { keepPreviousInGrace: true }) =>
+    request('/api/admin/security/device-key/rotate', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(data),
+    }),
+
+  revokePreviousDeviceKeys: () =>
+    request('/api/admin/security/device-key/revoke-previous', {
+      method: 'POST',
+    }),
+
+  // ── Gestão Administrativa de Dispositivos ESP32 (P2) ─────────────────────
+  listAdminDevices: () => request('/api/admin/devices'),
+
+  registerAdminDevice: (data) =>
+    request('/api/admin/devices', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(data),
+    }),
+
+  updateAdminDevice: (id, data) =>
+    request(`/api/admin/devices/${id}`, {
+      method: 'PUT',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(data),
+    }),
+
+  revokeAdminDevice: (id) =>
+    request(`/api/admin/devices/${id}/revoke`, {
+      method: 'POST',
+    }),
+
+  restoreAdminDevice: (id) =>
+    request(`/api/admin/devices/${id}/restore`, {
+      method: 'POST',
+    }),
 };
 
 /**

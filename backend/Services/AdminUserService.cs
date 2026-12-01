@@ -155,6 +155,14 @@ public sealed class AdminUserService : IAdminUserService
                 return new AdminUserOperationResult(false, ErrorMessage: $"Role inválida: '{dto.Role}'.");
             if (newRole != user.Role)
             {
+                if (user.Role == UserRole.Admin && newRole != UserRole.Admin && user.IsActive)
+                {
+                    var otherActiveAdmins = await db.Users.CountAsync(
+                        u => u.Role == UserRole.Admin && u.IsActive && u.Id != userId, ct);
+                    if (otherActiveAdmins == 0)
+                        return new AdminUserOperationResult(false, Forbidden: true,
+                            ErrorMessage: "Não é permitido rebaixar o único Administrador ativo do sistema.");
+                }
                 user.Role = newRole;
                 changes.Add($"role→{newRole}");
             }
@@ -162,6 +170,14 @@ public sealed class AdminUserService : IAdminUserService
 
         if (dto.IsActive.HasValue && dto.IsActive.Value != user.IsActive)
         {
+            if (!dto.IsActive.Value && user.Role == UserRole.Admin)
+            {
+                var otherActiveAdmins = await db.Users.CountAsync(
+                    u => u.Role == UserRole.Admin && u.IsActive && u.Id != userId, ct);
+                if (otherActiveAdmins == 0)
+                    return new AdminUserOperationResult(false, Forbidden: true,
+                        ErrorMessage: "Não é permitido desativar o único Administrador ativo do sistema.");
+            }
             user.IsActive = dto.IsActive.Value;
             changes.Add(user.IsActive ? "activated" : "deactivated");
         }
@@ -226,10 +242,19 @@ public sealed class AdminUserService : IAdminUserService
         if (user == null)
             return new AdminUserOperationResult(false, NotFound: true, ErrorMessage: "Usuário não encontrado.");
 
-        // Proteção: não permitir desativar o próprio usuário pelo painel
+        // Proteção: não permitir desativar o próprio usuário ou o único Administrador ativo
         if (user.Id == actorId)
             return new AdminUserOperationResult(false, Forbidden: true,
                 ErrorMessage: "Não é permitido desativar a própria conta pelo painel.");
+
+        if (user.Role == UserRole.Admin && user.IsActive)
+        {
+            var otherActiveAdmins = await db.Users.CountAsync(
+                u => u.Role == UserRole.Admin && u.IsActive && u.Id != userId, ct);
+            if (otherActiveAdmins == 0)
+                return new AdminUserOperationResult(false, Forbidden: true,
+                    ErrorMessage: "Não é permitido desativar o único Administrador ativo do sistema.");
+        }
 
         user.IsActive = false;
         user.RefreshTokenHash = null;
