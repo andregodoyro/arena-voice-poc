@@ -25,12 +25,14 @@ public sealed class MdnsAdvertiserService : BackgroundService
     public bool IsActive { get; private set; }
     public string? LastError { get; private set; }
 
-    public MdnsAdvertiserService(ILogger<MdnsAdvertiserService> logger)
+    public MdnsAdvertiserService(ILogger<MdnsAdvertiserService> logger, IConfiguration configuration)
     {
         _logger = logger;
         var portEnv = Environment.GetEnvironmentVariable("PORT") ?? Environment.GetEnvironmentVariable("BACKEND_PORT");
         _httpPort = int.TryParse(portEnv, out var p) ? p : 5000;
-        _showMode = Environment.GetEnvironmentVariable("ARENA_SHOW_MODE") ?? "cloud";
+        _showMode = (Environment.GetEnvironmentVariable("ARENA_SHOW_MODE")
+                  ?? configuration["LocalShow:ShowMode"]
+                  ?? "cloud").Trim().ToLowerInvariant();
     }
 
     protected override async Task ExecuteAsync(CancellationToken stoppingToken)
@@ -131,7 +133,7 @@ public sealed class MdnsAdvertiserService : BackgroundService
 
         if (!asksHost && !asksService) return;
 
-        foreach (var ip in GetLocalLanIPv4Addresses())
+        foreach (var ip in GetPreferredLanIPv4Addresses())
         {
             if (asksHost)
             {
@@ -149,7 +151,7 @@ public sealed class MdnsAdvertiserService : BackgroundService
     private async Task BroadcastAnnouncementsAsync(UdpClient udp)
     {
         var multicastEndpoint = new IPEndPoint(MulticastAddr, MdnsPort);
-        foreach (var ip in GetLocalLanIPv4Addresses())
+        foreach (var ip in GetPreferredLanIPv4Addresses())
         {
             try
             {
@@ -163,9 +165,9 @@ public sealed class MdnsAdvertiserService : BackgroundService
         }
     }
 
-    private static List<IPAddress> GetLocalLanIPv4Addresses()
+    public static List<IPAddress> GetPreferredLanIPv4Addresses()
     {
-        var result = new List<IPAddress>();
+        var preferred = new List<(int Score, IPAddress Ip)>();
         try
         {
             foreach (var ni in NetworkInterface.GetAllNetworkInterfaces())
@@ -173,23 +175,50 @@ public sealed class MdnsAdvertiserService : BackgroundService
                 if (ni.OperationalStatus != OperationalStatus.Up) continue;
                 if (ni.NetworkInterfaceType == NetworkInterfaceType.Loopback) continue;
 
+                var desc = $"{ni.Name} {ni.Description}".ToLowerInvariant();
+                var isVirtual = desc.Contains("vethernet") || desc.Contains("hyper-v") || desc.Contains("wsl") ||
+                                desc.Contains("virtualbox") || desc.Contains("vmware") || desc.Contains("docker") ||
+                                desc.Contains("tailscale") || desc.Contains("zerotier") || desc.Contains("vpn");
+
+                int baseScore = ni.NetworkInterfaceType switch
+                {
+                    NetworkInterfaceType.Wireless80211 => 100,
+                    NetworkInterfaceType.Ethernet => 80,
+                    _ => 20
+                };
+                if (isVirtual) baseScore -= 70;
+
                 foreach (var ua in ni.GetIPProperties().UnicastAddresses)
                 {
-                    if (ua.Address.AddressFamily == AddressFamily.InterNetwork && !IPAddress.IsLoopback(ua.Address))
-                    {
-                        result.Add(ua.Address);
-                    }
+                    if (ua.Address.AddressFamily != AddressFamily.InterNetwork || IPAddress.IsLoopback(ua.Address))
+                        continue;
+
+                    var bytes = ua.Address.GetAddressBytes();
+                    // Ignora APIPA / link-local (169.254.x.x)
+                    if (bytes[0] == 169 && bytes[1] == 254)
+                        continue;
+
+                    var rfc1918Bonus = (bytes[0] == 192 && bytes[1] == 168) || bytes[0] == 10 ||
+                                       (bytes[0] == 172 && bytes[1] >= 16 && bytes[1] <= 31) ? 20 : 0;
+
+                    preferred.Add((baseScore + rfc1918Bonus, ua.Address));
                 }
             }
         }
         catch { }
 
-        if (result.Count == 0)
+        var ordered = preferred
+            .OrderByDescending(x => x.Score)
+            .Select(x => x.Ip)
+            .Distinct()
+            .ToList();
+
+        if (ordered.Count == 0)
         {
-            result.Add(IPAddress.Loopback);
+            ordered.Add(IPAddress.Loopback);
         }
 
-        return result;
+        return ordered;
     }
 
     private static byte[] BuildARecordResponse(IPAddress ipv4)

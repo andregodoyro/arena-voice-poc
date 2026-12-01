@@ -44,7 +44,17 @@ var allowVercelPreview = string.Equals(Environment.GetEnvironmentVariable("CORS_
 var explicitAspNetEnvForCors = Environment.GetEnvironmentVariable("ASPNETCORE_ENVIRONMENT");
 var isStrictProductionForCors = string.Equals(explicitAspNetEnvForCors, "Production", StringComparison.OrdinalIgnoreCase)
                              || !string.IsNullOrWhiteSpace(Environment.GetEnvironmentVariable("RENDER"));
-var showMode = (Environment.GetEnvironmentVariable("ARENA_SHOW_MODE") ?? "cloud").Trim().ToLowerInvariant();
+var showMode = (Environment.GetEnvironmentVariable("ARENA_SHOW_MODE")
+             ?? builder.Configuration["LocalShow:ShowMode"]
+             ?? "cloud").Trim().ToLowerInvariant();
+
+static bool IsLoopbackOrigin(string origin)
+{
+    if (!Uri.TryCreate(origin, UriKind.Absolute, out var uri)) return false;
+    if (uri.Scheme != Uri.UriSchemeHttp && uri.Scheme != Uri.UriSchemeHttps) return false;
+    return uri.Host.Equals("localhost", StringComparison.OrdinalIgnoreCase)
+        || uri.Host.Equals("127.0.0.1", StringComparison.OrdinalIgnoreCase);
+}
 
 static bool IsLanOrigin(string origin)
 {
@@ -85,8 +95,8 @@ builder.Services.AddCors(options =>
                  trimmedOrigin.StartsWith("http://127.0.0.1", StringComparison.OrdinalIgnoreCase)))
                 return true;
 
-            // 4. Local Show Mode (ARENA_SHOW_MODE=local): origens de rede LAN e arena-voice.local
-            if (showMode == "local" && IsLanOrigin(trimmedOrigin))
+            // 4. Local Show Mode (ARENA_SHOW_MODE=local): origens de rede LAN, arena-voice.local e loopback
+            if (showMode == "local" && (IsLanOrigin(trimmedOrigin) || IsLoopbackOrigin(trimmedOrigin)))
                 return true;
 
             return false;
@@ -138,8 +148,29 @@ var persistenceSection = builder.Configuration.GetSection(ArenaPersistenceOption
 builder.Services.Configure<ArenaPersistenceOptions>(persistenceSection);
 
 var persistenceOptions = persistenceSection.Get<ArenaPersistenceOptions>() ?? new ArenaPersistenceOptions();
+static string? BuildPostgresConnFromIndividualEnv()
+{
+    var pgHost = Environment.GetEnvironmentVariable("POSTGRES_HOST");
+    var pgDb = Environment.GetEnvironmentVariable("POSTGRES_DATABASE");
+    var pgUser = Environment.GetEnvironmentVariable("POSTGRES_USER");
+    var pgPass = Environment.GetEnvironmentVariable("POSTGRES_PASSWORD");
+    var pgPort = Environment.GetEnvironmentVariable("POSTGRES_PORT");
+    if (string.IsNullOrWhiteSpace(pgHost) && string.IsNullOrWhiteSpace(pgDb) &&
+        string.IsNullOrWhiteSpace(pgUser) && string.IsNullOrWhiteSpace(pgPass))
+    {
+        return null;
+    }
+    return $"Host={(string.IsNullOrWhiteSpace(pgHost) ? "localhost" : pgHost.Trim())};" +
+           $"Port={(int.TryParse(pgPort, out var pNum) ? pNum : 5432)};" +
+           $"Database={(string.IsNullOrWhiteSpace(pgDb) ? "arena_voice" : pgDb.Trim())};" +
+           $"Username={(string.IsNullOrWhiteSpace(pgUser) ? "postgres" : pgUser.Trim())};" +
+           $"Password={(string.IsNullOrWhiteSpace(pgPass) ? "postgres" : pgPass)};";
+}
+
 var rawConnString = Environment.GetEnvironmentVariable("DATABASE_URL")
+                 ?? Environment.GetEnvironmentVariable("CONNECTION_STRING")
                  ?? Environment.GetEnvironmentVariable("ArenaPersistence__ConnectionString")
+                 ?? BuildPostgresConnFromIndividualEnv()
                  ?? persistenceOptions.ConnectionString;
 var effectiveConnectionString = NormalizePostgresConnectionString(rawConnString);
 
@@ -406,9 +437,15 @@ app.MapGet("/health", () => Results.Ok(new
 // GET /api/devices/status — Status público do modo de operação e mDNS
 app.MapGet("/api/devices/status", (MdnsAdvertiserService mdns) =>
 {
+    var lanIps = MdnsAdvertiserService.GetPreferredLanIPv4Addresses()
+        .Select(ip => ip.ToString())
+        .ToArray();
+
     return Results.Ok(new
     {
         showMode = showMode,
+        port = port,
+        lanIps = lanIps,
         mdnsActive = mdns.IsActive,
         mdnsHostname = "arena-voice.local",
         mdnsService = "_arena-voice._tcp.local",

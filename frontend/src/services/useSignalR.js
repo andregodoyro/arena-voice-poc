@@ -1,5 +1,6 @@
 import { useEffect, useState, useRef } from 'react';
 import { HubConnectionBuilder, LogLevel } from '@microsoft/signalr';
+import { getBackendUrl, saveBackendUrlPreference } from '../api/apiClient';
 
 /**
  * useSignalR — Hook dedicado para gerenciamento da conexão WebSocket/SignalR (Milestone 2C.5 / 3A).
@@ -26,12 +27,7 @@ export function useSignalR({
   initialBackendUrl,
 } = {}) {
   const [backendUrl, setBackendUrl] = useState(() => {
-    return (
-      localStorage.getItem('arena_poc_backend_url') ||
-      initialBackendUrl ||
-      import.meta.env.VITE_BACKEND_URL ||
-      'http://localhost:5000'
-    );
+    return initialBackendUrl || getBackendUrl();
   });
   const [connectionStatus, setConnectionStatus] = useState('DESCONECTADO');
   const [connectionError, setConnectionError] = useState(null);
@@ -70,7 +66,7 @@ export function useSignalR({
   const handleBackendUrlChange = (url) => {
     const cleaned = url.trim().replace(/\/+$/, '');
     setBackendUrl(cleaned);
-    localStorage.setItem('arena_poc_backend_url', cleaned);
+    saveBackendUrlPreference(cleaned);
   };
 
   useEffect(() => {
