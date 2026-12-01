@@ -1,11 +1,27 @@
 import React, { Suspense, useEffect, useMemo, useState } from 'react';
-import { Canvas } from '@react-three/fiber';
+import { Canvas, useThree } from '@react-three/fiber';
 import { OrbitControls, ContactShadows } from '@react-three/drei';
 import { EffectComposer, Bloom, ToneMapping } from '@react-three/postprocessing';
 import { ToneMappingMode } from 'postprocessing';
 import * as THREE from 'three';
 import { StudioScene } from './StudioScene';
-import { isPerfTelemetryEnabled } from './stage/crowdQualityUtils';
+import {
+  applyCameraFov,
+  computeStageCameraConfig,
+  isPerfTelemetryEnabled,
+} from './stage/crowdQualityUtils';
+
+function ResponsiveCameraController({ viewMode }) {
+  const { camera, size } = useThree();
+  const aspect = size.height > 0 ? size.width / size.height : 16 / 9;
+
+  useEffect(() => {
+    const next = computeStageCameraConfig(viewMode, aspect);
+    applyCameraFov(camera, next.fov);
+  }, [camera, viewMode, aspect]);
+
+  return null;
+}
 
 function StagePerfOverlay() {
   const [perf, setPerf] = useState(null);
@@ -67,41 +83,18 @@ export function StudioCanvas({
     return isPerfTelemetryEnabled(window.location.search);
   }, []);
 
-  // Configuração dinâmica de enquadramento institucional
+  // Configuração dinâmica de enquadramento institucional e FOV responsivo (P5.4)
   const cameraConfig = useMemo(() => {
     let viewMode = 'frontal';
+    let aspect = 16 / 9;
     if (typeof window !== 'undefined') {
       const params = new URLSearchParams(window.location.search);
       viewMode = params.get('view') || 'frontal';
+      if (window.innerHeight > 0) {
+        aspect = window.innerWidth / window.innerHeight;
+      }
     }
-
-    switch (viewMode) {
-      case 'left':
-        return {
-          position: [-9.5, 5.0, 15.0],
-          target: [0, 3.0, -3.2],
-          fov: 48,
-        };
-      case 'right':
-        return {
-          position: [9.5, 5.0, 15.0],
-          target: [0, 3.0, -3.2],
-          fov: 48,
-        };
-      case 'wide':
-        return {
-          position: [0, 7.5, 22.0],
-          target: [0, 3.0, -3.2],
-          fov: 52,
-        };
-      case 'frontal':
-      default:
-        return {
-          position: [0, 4.6, 17.5],
-          target: [0, 3.2, -3.2],
-          fov: 48,
-        };
-    }
+    return computeStageCameraConfig(viewMode, aspect);
   }, []);
 
   return (
@@ -139,7 +132,9 @@ export function StudioCanvas({
         <color attach="background" args={['#0a0807']} />
 
         {/* Neblina atmosférica quente com gradiente suave */}
-        <fog attach="fog" args={['#0a0807', 28, 80]} />
+        <fog attach="fog" args={['#0a0807', 32, 95]} />
+
+        <ResponsiveCameraController viewMode={cameraConfig.viewMode} />
 
         {/* ── Controles de Câmera Institucional ───────────────────────────── */}
         <OrbitControls
@@ -148,7 +143,7 @@ export function StudioCanvas({
           minPolarAngle={Math.PI / 4.8}
           maxPolarAngle={Math.PI / 2.08}
           minDistance={8}
-          maxDistance={38}
+          maxDistance={44}
           rotateSpeed={0.5}
           zoomSpeed={0.7}
           enableDamping

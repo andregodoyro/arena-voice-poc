@@ -126,3 +126,38 @@ export function evaluateAdaptiveStep(
 
   return null;
 }
+
+const CAMERA_PRESETS = Object.freeze({
+  frontal: { position: [0, 5.4, 21.5], target: [0, 3.4, -3.0], fov: 52 },
+  wide: { position: [0, 8.6, 26.5], target: [0, 3.2, -1.8], fov: 58 },
+  left: { position: [-10.5, 5.4, 17.5], target: [0, 3.0, -3.0], fov: 52 },
+  right: { position: [10.5, 5.4, 17.5], target: [0, 3.0, -3.0], fov: 52 },
+});
+
+/**
+ * Calcula posição, target e FOV responsivo para preservar visibilidade do palco,
+ * telão e setores de arquibancada em telas 16:9 e janelas mais estreitas.
+ */
+export function computeStageCameraConfig(viewMode = 'frontal', aspectRatio = 16 / 9) {
+  const preset = CAMERA_PRESETS[viewMode] || CAMERA_PRESETS.frontal;
+  const safeAspect = Number.isFinite(aspectRatio) && aspectRatio > 0 ? aspectRatio : 16 / 9;
+
+  // Em viewports estreitos (< 1.55), compensa FOV vertical para evitar corte lateral das cadeiras/arquibancada
+  const narrowDelta = Math.max(0, 1.55 - Math.max(0.75, safeAspect));
+  const responsiveFov = Math.min(68, +(preset.fov + narrowDelta * 14).toFixed(2));
+
+  return {
+    viewMode: CAMERA_PRESETS[viewMode] ? viewMode : 'frontal',
+    position: preset.position,
+    target: preset.target,
+    baseFov: preset.fov,
+    fov: responsiveFov,
+  };
+}
+
+export function applyCameraFov(cameraObj, targetFov) {
+  if (!cameraObj || Math.abs(cameraObj.fov - targetFov) <= 0.1) return;
+  cameraObj.fov = targetFov;
+  cameraObj.updateProjectionMatrix();
+}
+
