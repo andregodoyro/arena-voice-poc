@@ -2,6 +2,7 @@ import React, { Suspense, useRef, useEffect, useMemo } from 'react';
 import { Chair } from './Chair';
 import { HeroShowcaseWall } from './stage/HeroShowcaseWall';
 import { CrowdBleachers3D, preloadCrowdGLTF } from './stage/CrowdBleachers3D';
+import { parseCrowdQualityParam } from './stage/crowdQualityUtils';
 import { CrowdBleachersFallback } from './stage/CrowdBleachersFallback';
 import { AudienceReactionsFX } from './stage/AudienceReactionsFX';
 import { SceneErrorBoundary } from './stage/SceneErrorBoundary';
@@ -555,9 +556,7 @@ export function StudioScene({
 
   const crowdQuality = useMemo(() => {
     if (typeof window === 'undefined') return 'full';
-    const param = new URLSearchParams(window.location.search).get('crowd');
-    if (param === 'off' || param === 'low') return param;
-    return 'full';
+    return parseCrowdQualityParam(window.location.search);
   }, []);
 
   useEffect(() => {

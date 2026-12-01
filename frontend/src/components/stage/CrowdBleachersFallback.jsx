@@ -15,17 +15,25 @@ const FALLBACK_SECTORS = [
  * CrowdBleachersFallback — Arquibancada procedural ultra-leve em 6 setores (InstancedMesh).
  * Utilizada automaticamente caso o GLB esteja desabilitado (?crowd=off) ou falhe em WebGL.
  */
-export function CrowdBleachersFallback({ wings = ['left', 'right'], directorStateRef = null }) {
+export function CrowdBleachersFallback({
+  wings = ['left', 'right'],
+  sectorIds = null,
+  directorStateRef = null,
+}) {
   const bodiesRef = useRef();
   const dummy = useMemo(() => new THREE.Object3D(), []);
 
   const sectors = useMemo(() => {
+    if (Array.isArray(sectorIds)) {
+      if (sectorIds.length === 0) return [];
+      return FALLBACK_SECTORS.filter((s) => sectorIds.includes(s.id));
+    }
     return FALLBACK_SECTORS.filter((s) => {
       if (s.id.startsWith('L')) return wings.includes('left');
       if (s.id.startsWith('R')) return wings.includes('right');
       return true;
     });
-  }, [wings]);
+  }, [wings, sectorIds]);
 
   const seats = useMemo(() => {
     const list = [];
@@ -81,10 +89,12 @@ export function CrowdBleachersFallback({ wings = ['left', 'right'], directorStat
           ))}
         </group>
       ))}
-      <instancedMesh ref={bodiesRef} args={[null, null, seats.length]}>
-        <capsuleGeometry args={[0.24, 0.55, 6, 12]} />
-        <meshStandardMaterial color="#3c4856" roughness={0.4} metalness={0.35} />
-      </instancedMesh>
+      {seats.length > 0 && (
+        <instancedMesh ref={bodiesRef} args={[null, null, seats.length]}>
+          <capsuleGeometry args={[0.24, 0.55, 6, 12]} />
+          <meshStandardMaterial color="#3c4856" roughness={0.4} metalness={0.35} />
+        </instancedMesh>
+      )}
     </group>
   );
 }

@@ -1,10 +1,47 @@
-import React, { Suspense, useMemo } from 'react';
+import React, { Suspense, useEffect, useMemo, useState } from 'react';
 import { Canvas } from '@react-three/fiber';
 import { OrbitControls, ContactShadows } from '@react-three/drei';
 import { EffectComposer, Bloom, ToneMapping } from '@react-three/postprocessing';
 import { ToneMappingMode } from 'postprocessing';
 import * as THREE from 'three';
 import { StudioScene } from './StudioScene';
+import { isPerfTelemetryEnabled } from './stage/crowdQualityUtils';
+
+function StagePerfOverlay() {
+  const [perf, setPerf] = useState(null);
+
+  useEffect(() => {
+    const id = window.setInterval(() => {
+      if (window.__ARENA_PERF__) {
+        setPerf({ ...window.__ARENA_PERF__ });
+      }
+    }, 500);
+    return () => window.clearInterval(id);
+  }, []);
+
+  if (!perf) return null;
+
+  return (
+    <div
+      style={{
+        position: 'absolute',
+        bottom: 12,
+        left: 12,
+        zIndex: 40,
+        padding: '6px 10px',
+        borderRadius: 8,
+        background: 'rgba(10, 12, 18, 0.82)',
+        color: '#e2e8f0',
+        fontFamily: 'monospace',
+        fontSize: 11,
+        pointerEvents: 'none',
+        border: '1px solid rgba(255,255,255,0.12)',
+      }}
+    >
+      {`FPS: ${perf.fps} (${perf.avgFrameMs}ms) | Tier: ${perf.qualityMode} | GLB: ${perf.glbSectors} (${perf.animatedInFrustum} anim) | Draws: ${perf.drawCalls ?? '-'} | Tris: ${perf.triangles ?? '-'}`}
+    </div>
+  );
+}
 
 /**
  * StudioCanvas — R3F Canvas container da Arena Voice.
@@ -25,6 +62,11 @@ export function StudioCanvas({
   currentProject = null,
   currentEvent = null,
 }) {
+  const showPerfHud = useMemo(() => {
+    if (typeof window === 'undefined') return false;
+    return isPerfTelemetryEnabled(window.location.search);
+  }, []);
+
   // Configuração dinâmica de enquadramento institucional
   const cameraConfig = useMemo(() => {
     let viewMode = 'frontal';
@@ -154,6 +196,7 @@ export function StudioCanvas({
           <ToneMapping mode={ToneMappingMode.ACES_FILMIC} />
         </EffectComposer>
       </Canvas>
+      {showPerfHud && <StagePerfOverlay />}
     </div>
   );
 }

@@ -4,6 +4,12 @@ import { useGLTF } from '@react-three/drei';
 import * as THREE from 'three';
 import { clone as cloneSkinned } from 'three/examples/jsm/utils/SkeletonUtils.js';
 import { CrowdBleachersFallback } from './CrowdBleachersFallback';
+import {
+  createAdaptiveTracker,
+  evaluateAdaptiveStep,
+  getAnimationStrideForSector,
+  getFallbackComplementIds,
+} from './crowdQualityUtils';
 
 export const CROWD_GLB_PATH = '/models/robot-crowd.glb';
 const TARGET_BLEACHER_WIDTH_METERS = 10.6;
@@ -159,20 +165,6 @@ function prepareCrowdSector(rawScene) {
   return { wrapper, root };
 }
 
-function getTargetStrideForSector(tier, isBoosted, effectiveMode) {
-  if (effectiveMode === 'low') {
-    return isBoosted ? 2 : 3;
-  }
-  if (effectiveMode === 'reduced') {
-    return isBoosted ? 2 : 3;
-  }
-  // Modo full: front/mid a ~30Hz (60Hz durante boost), back a ~20Hz (~30Hz durante boost)
-  if (tier === 'back') {
-    return isBoosted ? 2 : 3;
-  }
-  return isBoosted ? 1 : 2;
-}
-
 function CrowdSectorInstance({
   sector,
   sectorIndex,
@@ -243,18 +235,18 @@ export function CrowdBleachers3D({ directorStateRef = null, qualityMode = 'full'
       : qualityMode;
   const setEffectiveMode = (mode) => setDowngradeState({ forQualityMode: qualityMode, mode });
 
-  const perfStatsRef = useRef({ frames: 0, totalDelta: 0, stage: 0 });
+  const adaptiveRef = useRef(createAdaptiveTracker(0));
   const frameCounterRef = useRef(0);
   const sectorRegistryRef = useRef(new Map());
 
   useEffect(() => {
-    perfStatsRef.current = { frames: 0, totalDelta: 0, stage: 0 };
+    adaptiveRef.current = createAdaptiveTracker(performance.now());
   }, [qualityMode]);
 
   // useDraco=false, useMeshopt=true => offline 100% via three-stdlib MeshoptDecoder
   const gltf = useGLTF(CROWD_GLB_PATH, false, true);
 
-  // Atualiza timeScale + animação escalonada por frustum/cadência + guarda adaptativa
+  // Atualiza timeScale + animação escalonada por frustum/cadência + qualidade adaptativa progressiva
   useFrame((state, delta) => {
     const dt = Math.min(delta, 0.05);
     const frameIdx = (frameCounterRef.current += 1);
@@ -262,6 +254,7 @@ export function CrowdBleachers3D({ directorStateRef = null, qualityMode = 'full'
     const currentTimeScale = dirResult?.dir?.currentTimeScale ?? 1.0;
     const isBoosted = dirResult?.isBoosted ?? false;
 
+    let animatedCount = 0;
     const registry = sectorRegistryRef.current;
     if (registry.size > 0 && effectiveMode !== 'off') {
       state.camera.updateMatrixWorld();
@@ -274,17 +267,22 @@ export function CrowdBleachers3D({ directorStateRef = null, qualityMode = 'full'
       for (const entry of registry.values()) {
         entry.action.timeScale = currentTimeScale;
 
+        const stride = getAnimationStrideForSector(entry.tier, isBoosted, effectiveMode);
+        if (!Number.isFinite(stride)) {
+          // Setor congelado em pose de torcida (0 updates de AnimationMixer no tier balanced)
+          continue;
+        }
+
         _sectorSphere.center.set(entry.position[0], 2.5, entry.position[2]);
         _sectorSphere.radius = SECTOR_BOUNDING_RADIUS_METERS;
         const inFrustum = _frustum.intersectsSphere(_sectorSphere);
 
         if (!inFrustum) {
-          // Mantém o tempo lógico avançando sem calcular matrizes ósseas fora da câmera
           entry.hiddenDt += dt;
           continue;
         }
 
-        const stride = getTargetStrideForSector(entry.tier, isBoosted, effectiveMode);
+        animatedCount += 1;
         entry.accumulatedDt += dt + entry.hiddenDt;
         entry.hiddenDt = 0;
 
@@ -295,24 +293,49 @@ export function CrowdBleachers3D({ directorStateRef = null, qualityMode = 'full'
       }
     }
 
-    if ((effectiveMode === 'full' || effectiveMode === 'reduced') && perfStatsRef.current.stage < 2) {
-      perfStatsRef.current.frames += 1;
-      perfStatsRef.current.totalDelta += Math.min(delta, 0.25);
-      if (perfStatsRef.current.frames >= 75) {
-        const avgDelta = perfStatsRef.current.totalDelta / perfStatsRef.current.frames;
-        perfStatsRef.current.frames = 0;
-        perfStatsRef.current.totalDelta = 0;
+    // Guarda adaptativa progressiva (full -> balanced -> reduced -> low) com histerese + recuperação
+    const tracker = adaptiveRef.current;
+    tracker.frames += 1;
+    tracker.totalDelta += Math.min(delta, 0.25);
 
-        if (avgDelta > 0.045 && effectiveMode === 'full') {
-          perfStatsRef.current.stage = 1;
-          console.warn('[Phase 5E.1] Frame time alto com 6 setores — reduzindo para 4 setores (reduced).');
+    if (tracker.frames >= 75) {
+      const avgDelta = tracker.totalDelta / tracker.frames;
+      tracker.frames = 0;
+      tracker.totalDelta = 0;
+
+      if (typeof window !== 'undefined') {
+        const renderInfo = state.gl?.info?.render;
+        window.__ARENA_PERF__ = {
+          fps: avgDelta > 0 ? Math.round(1 / avgDelta) : 60,
+          avgFrameMs: +(avgDelta * 1000).toFixed(1),
+          qualityMode: effectiveMode,
+          glbSectors: registry.size,
+          animatedInFrustum: animatedCount,
+          drawCalls: renderInfo?.calls ?? null,
+          triangles: renderInfo?.triangles ?? null,
+          updatedAt: Date.now(),
+        };
+      }
+
+      const transition = evaluateAdaptiveStep(
+        effectiveMode,
+        avgDelta,
+        performance.now(),
+        tracker,
+        qualityMode
+      );
+      if (transition) {
+        if (transition.nextMode === 'reduced') {
+          console.warn('[Stage P5.3] Frame time alto — ativando modo reduced (4 setores GLB + 2 fallback).');
           setEffectiveMode('reduced');
-        } else if (avgDelta > 0.050 && effectiveMode === 'reduced') {
-          perfStatsRef.current.stage = 2;
-          console.warn('[Phase 5E.1] Frame time alto com 4 setores — reduzindo para 2 setores (?crowd=low).');
+        } else if (transition.nextMode === 'low') {
+          console.warn('[Stage P5.3] Frame time alto — ativando modo low (2 setores GLB + 4 fallback).');
           setEffectiveMode('low');
         } else {
-          perfStatsRef.current.stage = 2;
+          if (transition.reason === 'downgrade') {
+            console.warn(`[Stage P5.3] Ajustando qualidade adaptativa para ${transition.nextMode}.`);
+          }
+          setEffectiveMode(transition.nextMode);
         }
       }
     }
@@ -323,6 +346,7 @@ export function CrowdBleachers3D({ directorStateRef = null, qualityMode = 'full'
   }
 
   const activeSectors = getSectorsForQuality(effectiveMode);
+  const complementIds = getFallbackComplementIds(effectiveMode);
 
   return (
     <group name="Phase5E_CrowdBleachers">
@@ -336,6 +360,9 @@ export function CrowdBleachers3D({ directorStateRef = null, qualityMode = 'full'
           registryRef={sectorRegistryRef}
         />
       ))}
+      {complementIds.length > 0 && (
+        <CrowdBleachersFallback sectorIds={complementIds} directorStateRef={directorStateRef} />
+      )}
     </group>
   );
 }
