@@ -203,9 +203,6 @@ export function Chair({
         intensity={isTurned ? 42 : (isVotingOpen ? 12 : 5)}
         distance={24}
         color={isTurned ? primaryColor : '#ffe8cc'}
-        castShadow
-        shadow-mapSize={[1024, 1024]}
-        shadow-bias={-0.0001}
       />
 
       {/* ── Grupo Giratório da Cadeira (GSAP anima a rotação) ──────────────── */}

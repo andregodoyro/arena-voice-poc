@@ -72,7 +72,7 @@ export function StudioCanvas({
     >
       <Canvas
         shadows="soft"
-        dpr={[1, 2]} // pixel ratio responsivo para telas HD e 4K
+        dpr={[1, 1.5]} // pixel ratio balanceado para nitidez HD/4K e estabilidade de fill-rate
         camera={{
           position: cameraConfig.position,
           fov: cameraConfig.fov,
@@ -86,7 +86,7 @@ export function StudioCanvas({
           // toneMapping delegado ao EffectComposer (ToneMapping ACES Filmic effect)
           toneMapping: THREE.NoToneMapping,
           toneMappingExposure: 1.25,
-          preserveDrawingBuffer: true,
+          preserveDrawingBuffer: false,
         }}
         onCreated={({ gl }) => {
           gl.shadowMap.enabled = true;
@@ -134,6 +134,8 @@ export function StudioCanvas({
             scale={36}
             blur={2.4}
             far={10}
+            frames={1}
+            resolution={512}
             color="#000000"
           />
         </Suspense>

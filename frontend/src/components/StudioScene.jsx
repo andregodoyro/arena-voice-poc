@@ -334,8 +334,6 @@ function TieredPitchStage({
         penumbra={0.65}
         color="#fff6ed"
         distance={28}
-        castShadow
-        shadow-mapSize={[1024, 1024]}
       />
     </group>
   );
@@ -635,13 +633,15 @@ export function StudioScene({
         intensity={2.3}
         color="#fff6ed"
         castShadow
-        shadow-mapSize={[2048, 2048]}
-        shadow-camera-near={1}
-        shadow-camera-far={65}
-        shadow-camera-left={-22}
-        shadow-camera-right={22}
-        shadow-camera-top={22}
-        shadow-camera-bottom={-22}
+        shadow-mapSize={[1024, 1024]}
+        shadow-bias={-0.0004}
+        shadow-normalBias={0.02}
+        shadow-camera-near={4}
+        shadow-camera-far={54}
+        shadow-camera-left={-18}
+        shadow-camera-right={18}
+        shadow-camera-top={16}
+        shadow-camera-bottom={-14}
       />
 
       {/* Luz de preenchimento frontal suave em tom âmbar quente */}
