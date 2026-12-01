@@ -7,6 +7,75 @@ import { CrowdBleachersFallback } from './CrowdBleachersFallback';
 
 export const CROWD_GLB_PATH = '/models/robot-crowd.glb';
 const TARGET_BLEACHER_WIDTH_METERS = 10.6;
+const SECTOR_BOUNDING_RADIUS_METERS = 7.2;
+
+// Scratch objects reutilizados (zero alocações por frame em useFrame)
+const _prepBox = new THREE.Box3();
+const _prepChildBox = new THREE.Box3();
+const _prepSize = new THREE.Vector3();
+const _prepCenter = new THREE.Vector3();
+const _frustum = new THREE.Frustum();
+const _projScreenMatrix = new THREE.Matrix4();
+const _sectorSphere = new THREE.Sphere();
+
+/**
+ * Pool compartilhado de materiais clonados por cena GLB.
+ * Em vez de clonar 18 materiais × 6 setores (= 108 materiais), clonamos 18 materiais
+ * uma única vez por cena e fazemos dispose quando a última instância desmonta.
+ */
+const sceneMaterialPools = new WeakMap();
+
+function acquireSharedStageMaterial(rawScene, sourceMaterial) {
+  if (!sourceMaterial) return sourceMaterial;
+  let pool = sceneMaterialPools.get(rawScene);
+  if (!pool) {
+    pool = { map: new Map(), refCount: 0 };
+    sceneMaterialPools.set(rawScene, pool);
+  }
+  let shared = pool.map.get(sourceMaterial);
+  if (!shared) {
+    shared = sourceMaterial.clone();
+    shared.isClonedForStage = true;
+    shared.envMapIntensity = 0.85;
+    pool.map.set(sourceMaterial, shared);
+  }
+  return shared;
+}
+
+function addMaterialPoolRef(rawScene) {
+  const pool = sceneMaterialPools.get(rawScene);
+  if (pool) pool.refCount += 1;
+}
+
+function releaseMaterialPoolRef(rawScene) {
+  const pool = sceneMaterialPools.get(rawScene);
+  if (!pool) return;
+  pool.refCount = Math.max(0, pool.refCount - 1);
+  if (pool.refCount === 0) {
+    for (const mat of pool.map.values()) {
+      mat.dispose?.();
+    }
+    pool.map.clear();
+    sceneMaterialPools.delete(rawScene);
+  }
+}
+
+function tickAudienceDirector(refObj, delta) {
+  const dir = refObj?.current;
+  if (!dir) return null;
+  const now = performance.now();
+  const target = now < dir.boostUntilMs ? dir.boostTimeScale : dir.baseTimeScale;
+  dir.targetTimeScale = target;
+  dir.currentTimeScale = THREE.MathUtils.lerp(
+    dir.currentTimeScale,
+    target,
+    Math.min(1, delta * 3.5)
+  );
+  if (now >= dir.boostUntilMs && dir.emissiveBoost > 0) {
+    dir.emissiveBoost = THREE.MathUtils.lerp(dir.emissiveBoost, 0, Math.min(1, delta * 2.5));
+  }
+  return { dir, isBoosted: now < dir.boostUntilMs };
+}
 
 /**
  * 6 setores em arco simétrico ao redor da arena (Fase 5E.1).
@@ -37,12 +106,12 @@ export function getSectorsForQuality(mode = 'full') {
  * Normaliza uma instância clonada do GLB:
  * - Oculta Plane__0 para evitar z-fighting com o ArchitecturalFloor;
  * - Ajusta sombras (robôs sem castShadow para poupar GPU);
+ * - Compartilha materiais normalizados entre setores (18 materiais totais em vez de 108);
  * - Centraliza pivô em X=0, Z=0 e apoia base exata em Y=0 via Box3.
  */
 function prepareCrowdSector(rawScene) {
   const root = cloneSkinned(rawScene);
-  const box = new THREE.Box3();
-  const childBox = new THREE.Box3();
+  _prepBox.makeEmpty();
 
   root.updateMatrixWorld(true);
 
@@ -59,112 +128,170 @@ function prepareCrowdSector(rawScene) {
       obj.receiveShadow = isStructuralCube;
 
       if (obj.geometry) {
-        obj.geometry.computeBoundingBox();
+        if (!obj.geometry.boundingBox) {
+          obj.geometry.computeBoundingBox();
+        }
         if (obj.geometry.boundingBox) {
-          childBox.copy(obj.geometry.boundingBox).applyMatrix4(obj.matrixWorld);
-          box.union(childBox);
+          _prepChildBox.copy(obj.geometry.boundingBox).applyMatrix4(obj.matrixWorld);
+          _prepBox.union(_prepChildBox);
         }
       }
 
-      if (obj.material && !obj.material.isClonedForStage) {
-        obj.material = obj.material.clone();
-        obj.material.isClonedForStage = true;
-        obj.material.envMapIntensity = 0.85;
+      if (obj.material) {
+        obj.material = acquireSharedStageMaterial(rawScene, obj.material);
       }
     }
   });
 
-  const size = new THREE.Vector3();
-  const center = new THREE.Vector3();
-  box.getSize(size);
-  box.getCenter(center);
+  _prepBox.getSize(_prepSize);
+  _prepBox.getCenter(_prepCenter);
 
-  const scaleFactor = size.x > 0 ? TARGET_BLEACHER_WIDTH_METERS / size.x : 0.0145;
+  const scaleFactor = _prepSize.x > 0 ? TARGET_BLEACHER_WIDTH_METERS / _prepSize.x : 0.0145;
   const wrapper = new THREE.Group();
   root.scale.setScalar(scaleFactor);
   root.position.set(
-    -center.x * scaleFactor,
-    -box.min.y * scaleFactor,
-    -center.z * scaleFactor
+    -_prepCenter.x * scaleFactor,
+    -_prepBox.min.y * scaleFactor,
+    -_prepCenter.z * scaleFactor
   );
   wrapper.add(root);
 
   return { wrapper, root };
 }
 
-function CrowdSectorInstance({ scene, animations, position, rotation, phaseOffset = 0, directorStateRef }) {
+function getTargetStrideForSector(tier, isBoosted, effectiveMode) {
+  if (effectiveMode === 'low') {
+    return isBoosted ? 2 : 3;
+  }
+  if (effectiveMode === 'reduced') {
+    return isBoosted ? 2 : 3;
+  }
+  // Modo full: front/mid a ~30Hz (60Hz durante boost), back a ~20Hz (~30Hz durante boost)
+  if (tier === 'back') {
+    return isBoosted ? 2 : 3;
+  }
+  return isBoosted ? 1 : 2;
+}
+
+function CrowdSectorInstance({
+  sector,
+  sectorIndex,
+  scene,
+  animations,
+  registryRef,
+}) {
   const { wrapper, root } = useMemo(() => prepareCrowdSector(scene), [scene]);
-  const mixerRef = useRef(null);
-  const actionRef = useRef(null);
 
   useEffect(() => {
-    if (!animations || animations.length === 0) return;
+    addMaterialPoolRef(scene);
+    const registry = registryRef.current;
+
+    if (!animations || animations.length === 0) {
+      return () => {
+        releaseMaterialPoolRef(scene);
+      };
+    }
 
     const mixer = new THREE.AnimationMixer(root);
     const clip = THREE.AnimationClip.findByName(animations, 'Crowd cheering') || animations[0];
     const action = mixer.clipAction(clip);
     action.setLoop(THREE.LoopRepeat, Infinity);
-    action.time = phaseOffset % Math.max(clip.duration || 44.967, 1);
+    action.time = sector.phaseOffset % Math.max(clip.duration || 44.967, 1);
     action.play();
+    // Avalia pose inicial imediatamente para evitar T-pose caso comece fora do frustum
+    mixer.update(0.016);
 
-    mixerRef.current = mixer;
-    actionRef.current = action;
+    const entry = {
+      id: sector.id,
+      tier: sector.tier,
+      sectorIndex,
+      position: sector.position,
+      mixer,
+      action,
+      clip,
+      accumulatedDt: 0,
+      hiddenDt: 0,
+    };
+    registry.set(sector.id, entry);
 
     return () => {
+      registry.delete(sector.id);
       action.stop();
       mixer.stopAllAction();
       mixer.uncacheRoot(root);
-      mixerRef.current = null;
-      actionRef.current = null;
+      if (clip) {
+        mixer.uncacheClip(clip);
+      }
+      releaseMaterialPoolRef(scene);
     };
-  }, [root, animations, phaseOffset]);
+  }, [scene, root, animations, sector.id, sector.tier, sector.position, sector.phaseOffset, sectorIndex, registryRef]);
 
-  useFrame((_, delta) => {
-    const dt = Math.min(delta, 0.05);
-    const dir = directorStateRef?.current;
-    if (actionRef.current && dir) {
-      actionRef.current.timeScale = dir.currentTimeScale;
-    }
-    if (mixerRef.current) {
-      mixerRef.current.update(dt);
-    }
-  });
-
-  return <primitive object={wrapper} position={position} rotation={rotation} />;
+  return <primitive object={wrapper} position={sector.position} rotation={sector.rotation} />;
 }
 
 /**
- * CrowdBleachers3D — Arquibancadas de plateia 3D animada em 6 setores (Fase 5E.1).
+ * CrowdBleachers3D — Arquibancadas de plateia 3D animada em 6 setores (Fase 5E.1 / P5.1).
  *
  * Usa decoder Meshopt embutido localmente em three-stdlib (useDraco=false, useMeshopt=true),
  * garantindo 0 chamadas a CDNs externas em Local Show Mode.
  */
 export function CrowdBleachers3D({ directorStateRef = null, qualityMode = 'full' }) {
-  const [effectiveMode, setEffectiveMode] = useState(qualityMode);
+  const [downgradeState, setDowngradeState] = useState({ forQualityMode: qualityMode, mode: null });
+  const effectiveMode =
+    downgradeState.forQualityMode === qualityMode && downgradeState.mode
+      ? downgradeState.mode
+      : qualityMode;
+  const setEffectiveMode = (mode) => setDowngradeState({ forQualityMode: qualityMode, mode });
+
   const perfStatsRef = useRef({ frames: 0, totalDelta: 0, stage: 0 });
+  const frameCounterRef = useRef(0);
+  const sectorRegistryRef = useRef(new Map());
 
   useEffect(() => {
-    setEffectiveMode(qualityMode);
     perfStatsRef.current = { frames: 0, totalDelta: 0, stage: 0 };
   }, [qualityMode]);
 
   // useDraco=false, useMeshopt=true => offline 100% via three-stdlib MeshoptDecoder
   const gltf = useGLTF(CROWD_GLB_PATH, false, true);
 
-  // Atualiza timeScale suavemente uma vez por frame + guarda adaptativa (6 -> 4 -> 2 setores)
-  useFrame((_, delta) => {
-    const dir = directorStateRef?.current;
-    if (dir) {
-      const now = performance.now();
-      const target = now < dir.boostUntilMs ? dir.boostTimeScale : dir.baseTimeScale;
-      dir.targetTimeScale = target;
-      dir.currentTimeScale = THREE.MathUtils.lerp(
-        dir.currentTimeScale,
-        target,
-        Math.min(1, delta * 3.5)
+  // Atualiza timeScale + animação escalonada por frustum/cadência + guarda adaptativa
+  useFrame((state, delta) => {
+    const dt = Math.min(delta, 0.05);
+    const frameIdx = (frameCounterRef.current += 1);
+    const dirResult = tickAudienceDirector(directorStateRef, delta);
+    const currentTimeScale = dirResult?.dir?.currentTimeScale ?? 1.0;
+    const isBoosted = dirResult?.isBoosted ?? false;
+
+    const registry = sectorRegistryRef.current;
+    if (registry.size > 0 && effectiveMode !== 'off') {
+      state.camera.updateMatrixWorld();
+      _projScreenMatrix.multiplyMatrices(
+        state.camera.projectionMatrix,
+        state.camera.matrixWorldInverse
       );
-      if (now >= dir.boostUntilMs && dir.emissiveBoost > 0) {
-        dir.emissiveBoost = THREE.MathUtils.lerp(dir.emissiveBoost, 0, Math.min(1, delta * 2.5));
+      _frustum.setFromProjectionMatrix(_projScreenMatrix);
+
+      for (const entry of registry.values()) {
+        entry.action.timeScale = currentTimeScale;
+
+        _sectorSphere.center.set(entry.position[0], 2.5, entry.position[2]);
+        _sectorSphere.radius = SECTOR_BOUNDING_RADIUS_METERS;
+        const inFrustum = _frustum.intersectsSphere(_sectorSphere);
+
+        if (!inFrustum) {
+          // Mantém o tempo lógico avançando sem calcular matrizes ósseas fora da câmera
+          entry.hiddenDt += dt;
+          continue;
+        }
+
+        const stride = getTargetStrideForSector(entry.tier, isBoosted, effectiveMode);
+        entry.accumulatedDt += dt + entry.hiddenDt;
+        entry.hiddenDt = 0;
+
+        if (stride === 1 || frameIdx % stride === entry.sectorIndex % stride) {
+          entry.mixer.update(entry.accumulatedDt);
+          entry.accumulatedDt = 0;
+        }
       }
     }
 
@@ -199,15 +326,14 @@ export function CrowdBleachers3D({ directorStateRef = null, qualityMode = 'full'
 
   return (
     <group name="Phase5E_CrowdBleachers">
-      {activeSectors.map((sector) => (
+      {activeSectors.map((sector, idx) => (
         <CrowdSectorInstance
           key={sector.id}
+          sector={sector}
+          sectorIndex={idx}
           scene={gltf.scene}
           animations={gltf.animations}
-          position={sector.position}
-          rotation={sector.rotation}
-          phaseOffset={sector.phaseOffset}
-          directorStateRef={directorStateRef}
+          registryRef={sectorRegistryRef}
         />
       ))}
     </group>
