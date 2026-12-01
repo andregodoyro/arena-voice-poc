@@ -103,3 +103,17 @@ Acesse `http://localhost:5173/admin` com perfil `Admin` (ou clique em **Painel A
 | **HTTP `404` no Heartbeat** | Backend reiniciou ou dispositivo não completou `/api/devices/initialize` | Log serial `[HEARTBEAT] Falha - Codigo: 404` | Reinicie o ESP32 (ou aguarde reconexão) para refazer `POST /api/devices/initialize`. |
 | **HTTP `409 Conflict` ao apertar botão** | Lockout autoritativo: pitch fora de `VotingOpen` ou timer pausado | Serial mostra `[BLOQUEIO 409 CONFLICT]` | Abra a votação (`VotingOpen`) e despause o cronômetro no Cockpit. |
 | **ESP32 aparece `OFFLINE` no Admin** | Queda de Wi-Fi ou > 30s sem `POST /api/devices/heartbeat` | Aba `/admin` → Dispositivos ESP32 (`LastHeartbeatAt` e `RSSI`) | Verifique alimentação USB, distância do roteador 2.4 GHz e sinal RSSI. |
+
+---
+
+## 5. Resultados da Validação Integrada (P4)
+
+Validação executada em ambiente local Windows (PostgreSQL Portable 18, .NET 10, Vite 8 / Node v24):
+- `tests/run-regression-suite.cjs`: **692/692 aprovados** em 14 suítes (`0` falhas).
+- `tests/test-auth-and-ranking.cjs`: **32/32 aprovados**.
+- `tests/test-admin-panel.cjs`: **46/46 aprovados** (inclui Central de Segurança, provisionamento/revogação de ESP32 e rotação/revogação de `Device API Key` com Grace Mode).
+- `scripts\start-arena.cmd --local` → `scripts\test-arena.cmd` → `scripts\stop-arena.cmd`: **12/12 blocos aprovados** (`dotnet build`, `vite build`, `test-sound-map`, `test-audio-engine`, `test-experience-audio-integration`, `test-offline-audit` 7/7, `test-phase5e-audience` 15/15, `test-sound-library-backend`, `test-full-show-rehearsal`, `test-device-management` 14/14, `test-local-mode-integration` 10/10, `simulate-esp32-devices.js` 28/28).
+- `scripts\check-arena.cmd`: **20 OK | 8 WARN | 0 FAIL** (backend acessível em `localhost` e IP LAN, SignalR `negotiate` OK, PostgreSQL OK, `ArenaNetworkManager.h` OK).
+- CLI `--create-user` / `--admin-bootstrap`: validado (`exit code 0`).
+- **Pendente de hardware físico e rede de palco:** compilação/gravação do `firmware/sketch.ino` no Arduino IDE (ESP32 Core 3.3.3) na estação `cptm`, teste com roteador sem cabo WAN/Internet, liberação das regras de Firewall (`5000`/`5173`) como Administrador no notebook do evento e acionamento físico controlado de 1 cadeira.
+
