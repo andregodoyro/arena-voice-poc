@@ -5,6 +5,7 @@ import { pitchApi } from '../api/pitchApi';
 import { roundsApi } from '../api/roundsApi';
 import { judgesApi } from '../api/judgesApi';
 import { auditApi } from '../api/auditApi';
+import { experienceApi } from '../api/experienceApi';
 import { mapAuditEventToActivityItem } from '../utils/auditMapper';
 import { isCurrentProject } from '../utils/projectStatus';
 import { useSignalR } from '../services/useSignalR';
@@ -44,6 +45,7 @@ export function OperatorProvider({ children }) {
   const [projects, setProjects] = useState([]);
   const [eventsList, setEventsList] = useState([]);
   const [pitchState, setPitchState] = useState(null);
+  const [experienceState, setExperienceState] = useState(null);
   const [rounds, setRounds] = useState([]);
   const [judges, setJudges] = useState([]);
   const [jury, setJury] = useState([]);
@@ -67,6 +69,7 @@ export function OperatorProvider({ children }) {
 
   // ── Ações de Cadeiras (Fase 1 / Realtime) ─────────────────────────────────
   const turnedChairsRef = React.useRef(new Set());
+  const lastExperienceIdRef = React.useRef(null);
 
   const turnChair = useCallback((chairId, source = 'SIGNALR') => {
     if (turnedChairsRef.current.has(chairId)) return;
@@ -136,6 +139,19 @@ export function OperatorProvider({ children }) {
       // Sincroniza máquina de estados do pitch (Milestone 3B)
       if (stateData?.pitchState) {
         setPitchState(stateData.pitchState);
+      }
+
+      // Sincroniza estado autoritativo da Experiência do Stage (Fase P6)
+      if (stateData?.experience) {
+        setExperienceState(stateData.experience);
+        if (lastExperienceIdRef.current !== stateData.experience.activeExperienceId) {
+          lastExperienceIdRef.current = stateData.experience.activeExperienceId;
+          experienceEventBus.emit(
+            EXPERIENCE_EVENTS.EXPERIENCE_CHANGED,
+            { experience: stateData.experience, reason: 'snapshot-sync' },
+            { source: 'SNAPSHOT' }
+          );
+        }
       }
 
       // Sincroniza estado das cadeiras com o snapshot autoritativo
@@ -426,6 +442,35 @@ export function OperatorProvider({ children }) {
     }
   }, []);
 
+  // ── Sincronização em Tempo Real (Fase P6: Experiência do Stage) ────────────
+  const handleExperienceChanged = useCallback((payload) => {
+    const nextExp = payload?.experience;
+    if (!nextExp) return;
+    const prevId = lastExperienceIdRef.current;
+    lastExperienceIdRef.current = nextExp.activeExperienceId;
+    setExperienceState(nextExp);
+
+    experienceEventBus.emit(
+      EXPERIENCE_EVENTS.EXPERIENCE_CHANGED,
+      { experience: nextExp, reason: payload?.reason || 'signalr-update', previousExperienceId: prevId },
+      { source: 'SIGNALR' }
+    );
+
+    if (prevId && prevId !== nextExp.activeExperienceId) {
+      const now = new Date().toLocaleTimeString('pt-BR');
+      const targetLabel = nextExp.activeExperienceId === 'standby-station' ? 'Standby CPTM' : 'Live Show';
+      addRealtimeActivity({
+        id: `rt-${Date.now()}-experience-${nextExp.activeExperienceId}`,
+        type: 'EXPERIENCE_CHANGED',
+        category: 'stage',
+        description: `Experiência alterada para ${targetLabel}`,
+        subtext: payload?.reason || nextExp.policy?.lastTriggerReason || `Modo ${nextExp.controlMode}`,
+        time: now,
+        timestamp: Date.now(),
+      });
+    }
+  }, [addRealtimeActivity]);
+
   // ── Reconexão e Resync Hardening (Milestone 2C.5.5) ──────────────────────
   const handleReconnected = useCallback(async () => {
     console.log('[OperatorContext] Reconexão detectada. Executando resync autoritativo completo...');
@@ -452,6 +497,7 @@ export function OperatorProvider({ children }) {
     onRoundArchived: handleRoundArchived,
     onEventJuryUpdated: handleEventJuryUpdated,
     onAudioConfigUpdated: (payload) => experienceEventBus.emit(EXPERIENCE_EVENTS.AUDIO_CONFIG_UPDATED, payload || {}, { source: 'SIGNALR' }),
+    onExperienceChanged: handleExperienceChanged,
     onReconnected: handleReconnected,
     initialBackendUrl: getBackendUrl(),
   });
@@ -479,6 +525,22 @@ export function OperatorProvider({ children }) {
 
   const adjustPitchTimer = useCallback(async (seconds) => {
     const result = await pitchApi.adjustTimer(seconds);
+    return result;
+  }, []);
+
+  // ── Despacho Autoritativo de Experiência do Stage (Fase P6) ────────────────
+  const updateExperience = useCallback(async (payload) => {
+    const result = await experienceApi.updateExperience(payload);
+    const nextExp = result?.experience || result;
+    if (nextExp?.activeExperienceId) {
+      lastExperienceIdRef.current = nextExp.activeExperienceId;
+      setExperienceState(nextExp);
+      experienceEventBus.emit(
+        EXPERIENCE_EVENTS.EXPERIENCE_CHANGED,
+        { experience: nextExp, reason: result?.reason || payload?.action || 'operator-update' },
+        { source: 'API' }
+      );
+    }
     return result;
   }, []);
 
@@ -516,6 +578,10 @@ export function OperatorProvider({ children }) {
     pausePitchTimer,
     resumePitchTimer,
     adjustPitchTimer,
+
+    // Experiência do Stage (Fase P6)
+    experienceState,
+    updateExperience,
 
     // Histórico de Rodadas (Milestone 3D)
     rounds,

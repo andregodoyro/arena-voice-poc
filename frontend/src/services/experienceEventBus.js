@@ -20,6 +20,7 @@ export const EXPERIENCE_EVENTS = Object.freeze({
   PROJECT_CHANGED: 'ProjectChanged',
   EVENT_CHANGED: 'EventChanged',
   AUDIO_CONFIG_UPDATED: 'AudioConfigUpdated',
+  EXPERIENCE_CHANGED: 'ExperienceChanged',
 });
 
 class ExperienceEventBus {

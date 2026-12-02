@@ -1,13 +1,16 @@
 import React from 'react';
-import { Radio, ExternalLink, LogOut, ShieldCheck, Settings } from 'lucide-react';
+import { Radio, ExternalLink, LogOut, ShieldCheck, Settings, Train, Tv } from 'lucide-react';
 import { Link } from 'react-router-dom';
 import { useAuth } from '../../contexts/AuthContext';
+import { useOperatorContext } from '../../contexts/OperatorContext';
 
 /**
  * OperatorHeader — Cabeçalho institucional, status de prontidão e sessão autenticada (Milestone 5H.2).
  */
 export function OperatorHeader({ connectionStatus }) {
   const { user, logout, hasRole } = useAuth();
+  const { experienceState } = useOperatorContext();
+  const isStandby = experienceState?.activeExperienceId === 'standby-station';
 
   const getProductStatus = () => {
     switch (connectionStatus) {
@@ -57,6 +60,21 @@ export function OperatorHeader({ connectionStatus }) {
       </div>
 
       <div className="flex flex-wrap items-center gap-3">
+        {/* Indicador Operacional de Experiência do Stage (Fase P6.4) */}
+        <Link
+          to="/operator/cockpit"
+          data-testid="header-experience-pill"
+          className={`px-3 py-2 rounded-xl border flex items-center gap-2 text-xs font-semibold transition-colors ${
+            isStandby
+              ? 'text-sky-300 border-sky-500/40 bg-sky-950/40 hover:bg-sky-900/50'
+              : 'text-emerald-300 border-emerald-500/30 bg-emerald-950/30 hover:bg-emerald-900/40'
+          }`}
+          title="Ir para controles da experiência no Cockpit"
+        >
+          {isStandby ? <Train className="w-3.5 h-3.5" /> : <Tv className="w-3.5 h-3.5" />}
+          <span>{isStandby ? 'STAGE: STANDBY CPTM' : 'STAGE: LIVE SHOW'}</span>
+        </Link>
+
         {/* Indicador Operacional de Produto */}
         <div className={`px-4 py-2 rounded-xl border flex items-center gap-2.5 text-xs font-semibold ${status.colorClass}`}>
           <span className={`w-2.5 h-2.5 rounded-full ${status.dotClass}`} />

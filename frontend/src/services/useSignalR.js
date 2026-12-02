@@ -21,6 +21,7 @@ export function useSignalR({
   onPitchTimerUpdated,
   onRoundArchived,
   onAudioConfigUpdated,
+  onExperienceChanged,
   onReconnecting,
   onReconnected,
   onClose,
@@ -43,6 +44,7 @@ export function useSignalR({
     onPitchTimerUpdated,
     onRoundArchived,
     onAudioConfigUpdated,
+    onExperienceChanged,
     onReconnecting,
     onReconnected,
     onClose,
@@ -58,6 +60,7 @@ export function useSignalR({
     onPitchTimerUpdated,
     onRoundArchived,
     onAudioConfigUpdated,
+    onExperienceChanged,
     onReconnecting,
     onReconnected,
     onClose,
@@ -238,6 +241,14 @@ export function useSignalR({
       console.log('[SignalR Evento] EventJuryUpdated recebido para o evento:', data?.eventId);
       if (callbacksRef.current.onEventJuryUpdated) {
         callbacksRef.current.onEventJuryUpdated(data);
+      }
+    });
+
+    // 10B. Mudança de Experiência do Stage (Fase P6)
+    connection.on('ExperienceChanged', (data) => {
+      console.log('[SignalR Evento] ExperienceChanged recebido:', data?.experience?.activeExperienceId, data?.reason);
+      if (callbacksRef.current.onExperienceChanged) {
+        callbacksRef.current.onExperienceChanged(data);
       }
     });
 
