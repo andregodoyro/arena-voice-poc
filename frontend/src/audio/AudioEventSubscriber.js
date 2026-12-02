@@ -15,6 +15,7 @@ export class AudioEventSubscriber {
     this._unsub = null;
     this._config = buildAudioConfigFromApi([], []);
     this._lastReloadParams = null;
+    this._activeExperienceId = 'live-show';
   }
 
   getConfig() {
@@ -50,27 +51,34 @@ export class AudioEventSubscriber {
 
     const handlers = {
       [EXPERIENCE_EVENTS.CHAIR_PRESSED]: (env) => {
+        if (this._activeExperienceId === 'standby-station') return;
         this.playEventKey(SOUND_EVENTS.CHAIR_TURN, env);
       },
       [EXPERIENCE_EVENTS.VOTING_STARTED]: (env) => {
+        if (this._activeExperienceId === 'standby-station') return;
         this.playEventKey(SOUND_EVENTS.VOTING_OPEN, env);
       },
       [EXPERIENCE_EVENTS.VOTING_FINISHED]: (env) => {
+        if (this._activeExperienceId === 'standby-station') return;
         this._engine?.stopLoop?.('music', 900);
         this.playEventKey(SOUND_EVENTS.VOTING_CLOSED, env);
       },
       [EXPERIENCE_EVENTS.TIMER_URGENCY]: (env) => {
+        if (this._activeExperienceId === 'standby-station') return;
         this.playEventKey(SOUND_EVENTS.COUNTDOWN_TICK, env);
       },
       [EXPERIENCE_EVENTS.WINNER_REVEALED]: (env) => {
+        if (this._activeExperienceId === 'standby-station') return;
         this.playEventKey(SOUND_EVENTS.CHAIR_UNANIMOUS, env);
       },
       [EXPERIENCE_EVENTS.ARENA_RESET]: (env) => {
         this._engine?.stopLoop?.('music', 700);
         this._engine?.stopLoop?.('ambient', 700);
+        if (this._activeExperienceId === 'standby-station') return;
         this.playEventKey(SOUND_EVENTS.ARENA_RESET, env);
       },
       [EXPERIENCE_EVENTS.STAGE_CHANGED]: (env) => {
+        if (this._activeExperienceId === 'standby-station') return;
         const stage = env?.payload?.stage || env?.payload?.stageName;
         if (stage === 'Standby' || stage === 'Waiting') {
           this.playEventKey(SOUND_EVENTS.ARENA_IDLE, env);
@@ -80,12 +88,16 @@ export class AudioEventSubscriber {
         }
       },
       [EXPERIENCE_EVENTS.RESULTS_CALCULATED]: (env) => {
+        if (this._activeExperienceId === 'standby-station') return;
         const result = env?.payload?.round?.result;
         if (result === 'Approved') {
           this.playEventKey(SOUND_EVENTS.RESULTS_WINNER, env);
         } else if (result === 'Eliminated' || result === 'Rejected') {
           this.playEventKey(SOUND_EVENTS.RESULTS_PODIUM_STEP, env);
         }
+      },
+      [EXPERIENCE_EVENTS.EXPERIENCE_CHANGED]: (env) => {
+        this._handleExperienceChanged(env);
       },
       [EXPERIENCE_EVENTS.AUDIO_CONFIG_UPDATED]: () => {
         if (this._lastReloadParams) {
@@ -102,6 +114,50 @@ export class AudioEventSubscriber {
     if (typeof this._unsub === 'function') {
       this._unsub();
       this._unsub = null;
+    }
+  }
+
+  _handleExperienceChanged(env) {
+    const exp = env?.payload?.experience || env?.payload || {};
+    const nextId = exp.activeExperienceId || 'live-show';
+    this._activeExperienceId = nextId;
+
+    if (!this._engine) return;
+
+    if (nextId === 'standby-station') {
+      this._engine.stopLoop?.('music', 900);
+      const audioEnabled = exp?.policy?.standbyAudioEnabled !== false;
+      if (audioEnabled) {
+        void this._startStandbyAmbientLoop();
+      } else {
+        this._engine.stopLoop?.('ambient', 900);
+      }
+      return;
+    }
+
+    this._engine.stopLoop?.('ambient', 800);
+  }
+
+  async _startStandbyAmbientLoop() {
+    if (!this._engine || this._activeExperienceId !== 'standby-station') return;
+    const key = 'standby-station-ambient';
+    const url = '/audio/music/idle-keep-moving.mp3';
+
+    try {
+      if (typeof this._engine.loadBuffer === 'function' && !this._engine.buffers?.has?.(key)) {
+        await this._engine.loadBuffer(key, url);
+      }
+      if (this._activeExperienceId !== 'standby-station') return;
+      this._engine.playBuffer?.(key, {
+        url,
+        bus: 'ambient',
+        volume: 0.24,
+        loop: true,
+        crossfadeMs: 1200,
+        priority: SOUND_PRIORITIES.LOW,
+      });
+    } catch {
+      // Silencioso antes do unlock ou sem suporte WebAudio
     }
   }
 

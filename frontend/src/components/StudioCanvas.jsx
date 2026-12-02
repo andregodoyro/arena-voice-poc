@@ -1,24 +1,75 @@
-import React, { Suspense, useEffect, useMemo, useState } from 'react';
-import { Canvas, useThree } from '@react-three/fiber';
-import { OrbitControls, ContactShadows } from '@react-three/drei';
+import React, { Suspense, useEffect, useMemo, useRef, useState } from 'react';
+import { Canvas, useFrame, useThree } from '@react-three/fiber';
+import { OrbitControls } from '@react-three/drei';
 import { EffectComposer, Bloom, ToneMapping } from '@react-three/postprocessing';
 import { ToneMappingMode } from 'postprocessing';
 import * as THREE from 'three';
-import { StudioScene } from './StudioScene';
+import { getExperienceDefinition } from '../experiences/experienceRegistry';
 import {
   applyCameraFov,
   computeStageCameraConfig,
   isPerfTelemetryEnabled,
 } from './stage/crowdQualityUtils';
 
-function ResponsiveCameraController({ viewMode }) {
+function ResponsiveCameraController({ viewMode, experienceDef }) {
   const { camera, size } = useThree();
   const aspect = size.height > 0 ? size.width / size.height : 16 / 9;
+  const lastExperienceRef = useRef(null);
 
   useEffect(() => {
-    const next = computeStageCameraConfig(viewMode, aspect);
-    applyCameraFov(camera, next.fov);
-  }, [camera, viewMode, aspect]);
+    const preset = experienceDef?.cameraPreset;
+    const switchedExperience = lastExperienceRef.current !== experienceDef?.id;
+    lastExperienceRef.current = experienceDef?.id;
+
+    if (!preset || preset.supportsViewParam) {
+      const next = computeStageCameraConfig(viewMode, aspect);
+      applyCameraFov(camera, next.fov);
+      if (switchedExperience) {
+        camera.position.set(...next.position);
+      }
+      return;
+    }
+
+    applyCameraFov(camera, preset.fov);
+    if (switchedExperience) {
+      camera.position.set(...preset.position);
+    }
+  }, [camera, viewMode, aspect, experienceDef]);
+
+  return null;
+}
+
+function StagePerfMemoryProbe({ enabled, experienceId }) {
+  const { gl } = useThree();
+  const statsRef = useRef({ frames: 0, elapsed: 0 });
+
+  useFrame((_, delta) => {
+    if (!enabled) return;
+    const stats = statsRef.current;
+    stats.frames += 1;
+    stats.elapsed += Math.min(delta, 0.2);
+
+    if (stats.elapsed >= 0.5) {
+      const fps = Math.round(stats.frames / stats.elapsed);
+      const avgFrameMs = Number(((stats.elapsed * 1000) / stats.frames).toFixed(1));
+      const prev = window.__ARENA_PERF__ || {};
+      window.__ARENA_PERF__ = {
+        ...prev,
+        experienceId,
+        fps: experienceId === 'standby-station' ? fps : prev.fps ?? fps,
+        avgFrameMs: experienceId === 'standby-station' ? avgFrameMs : prev.avgFrameMs ?? avgFrameMs,
+        qualityMode: experienceId === 'standby-station' ? 'standby' : prev.qualityMode ?? 'high',
+        glbSectors: experienceId === 'standby-station' ? 2 : prev.glbSectors ?? 0,
+        animatedInFrustum: experienceId === 'standby-station' ? 2 : prev.animatedInFrustum ?? 0,
+        drawCalls: gl.info.render.calls,
+        triangles: gl.info.render.triangles,
+        geometries: gl.info.memory.geometries,
+        textures: gl.info.memory.textures,
+      };
+      stats.frames = 0;
+      stats.elapsed = 0;
+    }
+  });
 
   return null;
 }
@@ -54,7 +105,7 @@ function StagePerfOverlay() {
         border: '1px solid rgba(255,255,255,0.12)',
       }}
     >
-      {`FPS: ${perf.fps} (${perf.avgFrameMs}ms) | Tier: ${perf.qualityMode} | GLB: ${perf.glbSectors} (${perf.animatedInFrustum} anim) | Draws: ${perf.drawCalls ?? '-'} | Tris: ${perf.triangles ?? '-'}`}
+      {`XP: ${perf.experienceId || 'live-show'} | FPS: ${perf.fps} (${perf.avgFrameMs}ms) | Tier: ${perf.qualityMode} | Draws: ${perf.drawCalls ?? '-'} | Tris: ${perf.triangles ?? '-'} | Geo: ${perf.geometries ?? '-'} | Tex: ${perf.textures ?? '-'}`}
     </div>
   );
 }
@@ -77,13 +128,19 @@ export function StudioCanvas({
   pitchState = null,
   currentProject = null,
   currentEvent = null,
+  experienceId = 'live-show',
+  experienceState = null,
 }) {
+  const experienceDef = getExperienceDefinition(experienceId);
+  const SceneComponent = experienceDef.sceneComponent;
+  const preset = experienceDef.cameraPreset;
+
   const showPerfHud = useMemo(() => {
     if (typeof window === 'undefined') return false;
     return isPerfTelemetryEnabled(window.location.search);
   }, []);
 
-  // Configuração dinâmica de enquadramento institucional e FOV responsivo (P5.4)
+  // Configuração dinâmica de enquadramento institucional e FOV responsivo (P5.4 / P6.5)
   const cameraConfig = useMemo(() => {
     let viewMode = 'frontal';
     let aspect = 16 / 9;
@@ -97,22 +154,30 @@ export function StudioCanvas({
     return computeStageCameraConfig(viewMode, aspect);
   }, []);
 
+  const initialPreset = preset?.supportsViewParam ? cameraConfig : preset;
+  const fogColor = preset?.fogColor || '#0a0807';
+  const fogNear = preset?.fogNear ?? 32;
+  const fogFar = preset?.fogFar ?? 95;
+
   return (
     <div
       style={{
         position: 'absolute',
         inset: 0,
-        background: 'radial-gradient(ellipse at center top, #241b14 0%, #0c0907 65%, #050403 100%)',
+        background:
+          experienceDef.id === 'standby-station'
+            ? 'radial-gradient(ellipse at center top, #131c2e 0%, #070b12 65%, #04060a 100%)'
+            : 'radial-gradient(ellipse at center top, #241b14 0%, #0c0907 65%, #050403 100%)',
       }}
     >
       <Canvas
         shadows="soft"
         dpr={[1, 1.5]} // pixel ratio balanceado para nitidez HD/4K e estabilidade de fill-rate
         camera={{
-          position: cameraConfig.position,
-          fov: cameraConfig.fov,
+          position: initialPreset.position,
+          fov: initialPreset.fov,
           near: 0.1,
-          far: 140,
+          far: 160,
         }}
         gl={{
           antialias: true,
@@ -128,52 +193,51 @@ export function StudioCanvas({
           gl.shadowMap.type = THREE.PCFSoftShadowMap;
         }}
       >
-        {/* Cor de fundo cênica profunda em tons quentes de grafite/ébano */}
-        <color attach="background" args={['#0a0807']} />
+        <color attach="background" args={[fogColor]} />
+        <fog attach="fog" args={[fogColor, fogNear, fogFar]} />
 
-        {/* Neblina atmosférica quente com gradiente suave */}
-        <fog attach="fog" args={['#0a0807', 32, 95]} />
+        <ResponsiveCameraController
+          viewMode={cameraConfig.viewMode}
+          experienceDef={experienceDef}
+        />
 
-        <ResponsiveCameraController viewMode={cameraConfig.viewMode} />
+        {showPerfHud && (
+          <StagePerfMemoryProbe enabled={showPerfHud} experienceId={experienceDef.id} />
+        )}
 
         {/* ── Controles de Câmera Institucional ───────────────────────────── */}
         <OrbitControls
+          key={experienceDef.id}
           makeDefault
           enablePan={false}
-          minPolarAngle={Math.PI / 4.8}
-          maxPolarAngle={Math.PI / 2.08}
-          minDistance={8}
-          maxDistance={44}
+          minPolarAngle={preset?.minPolarAngle ?? Math.PI / 4.8}
+          maxPolarAngle={preset?.maxPolarAngle ?? Math.PI / 2.08}
+          minDistance={preset?.minDistance ?? 8}
+          maxDistance={preset?.maxDistance ?? 44}
           rotateSpeed={0.5}
           zoomSpeed={0.7}
           enableDamping
           dampingFactor={0.07}
-          target={cameraConfig.target}
+          target={initialPreset.target}
         />
 
         {/* ── Iluminação Ambiente Indireta Quente (3000K Arquitetural) ───── */}
-        <hemisphereLight skyColor="#4d3725" groundColor="#140f0b" intensity={0.82} />
+        <hemisphereLight
+          skyColor={experienceDef.id === 'standby-station' ? '#6b85b5' : '#4d3725'}
+          groundColor="#140f0b"
+          intensity={experienceDef.id === 'standby-station' ? 0.65 : 0.82}
+        />
 
-        {/* ── Cena Principal dentro de Suspense ───────────────────────────── */}
+        {/* ── Cena Ativa Única dentro de Suspense (nunca duas cenas montadas) ─ */}
         <Suspense fallback={null}>
-          <StudioScene
+          <SceneComponent
+            key={experienceDef.id}
             chairs={chairs}
             branding={branding}
             pitchState={pitchState}
             currentProject={currentProject}
             currentEvent={currentEvent}
-          />
-
-          {/* Sombra de contato suave no piso nobre da arena */}
-          <ContactShadows
-            position={[0, -0.01, 0]}
-            opacity={0.7}
-            scale={36}
-            blur={2.4}
-            far={10}
-            frames={1}
-            resolution={512}
-            color="#000000"
+            experienceState={experienceState}
           />
         </Suspense>
 

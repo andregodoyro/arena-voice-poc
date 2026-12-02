@@ -16,27 +16,26 @@ function preloadStandbyModels() {
 }
 
 function LiveShowScene({ chairs, branding, pitchState, currentProject, currentEvent }) {
-  return (
-    <>
-      <StudioScene
-        chairs={chairs}
-        branding={branding}
-        pitchState={pitchState}
-        currentProject={currentProject}
-        currentEvent={currentEvent}
-      />
-      {/* Sombra estática isolada na cena Live Show (desmontada ao trocar de experiência) */}
-      <ContactShadows
-        position={[0, -0.01, 0]}
-        opacity={0.7}
-        scale={36}
-        blur={2.4}
-        far={10}
-        frames={1}
-        resolution={512}
-        color="#000000"
-      />
-    </>
+  return React.createElement(
+    React.Fragment,
+    null,
+    React.createElement(StudioScene, {
+      chairs,
+      branding,
+      pitchState,
+      currentProject,
+      currentEvent,
+    }),
+    React.createElement(ContactShadows, {
+      position: [0, -0.01, 0],
+      opacity: 0.7,
+      scale: 36,
+      blur: 2.4,
+      far: 10,
+      frames: 1,
+      resolution: 512,
+      color: '#000000',
+    })
   );
 }
 
