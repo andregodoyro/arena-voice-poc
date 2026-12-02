@@ -1278,9 +1278,9 @@ app.MapPost("/api/judges", (CreateJudgeDto dto, IArenaProjectStore store) =>
     {
         return Results.BadRequest(new { error = "O cargo do jurado é obrigatório." });
     }
-    if (string.IsNullOrWhiteSpace(dto.AvatarUrl))
+    if (!string.IsNullOrEmpty(dto.AvatarUrl) && dto.AvatarUrl.Trim().Length > 500)
     {
-        return Results.BadRequest(new { error = "A URL do avatar/foto é obrigatória." });
+        return Results.BadRequest(new { error = "A URL do avatar/foto deve ter no máximo 500 caracteres." });
     }
 
     var newJudge = new Judge
@@ -1288,7 +1288,7 @@ app.MapPost("/api/judges", (CreateJudgeDto dto, IArenaProjectStore store) =>
         Name = dto.Name.Trim(),
         Company = dto.Company.Trim(),
         Role = dto.Role.Trim(),
-        AvatarUrl = dto.AvatarUrl.Trim(),
+        AvatarUrl = dto.AvatarUrl?.Trim() ?? string.Empty,
         Bio = dto.Bio?.Trim(),
         Expertise = dto.Expertise,
         SocialUrl = dto.SocialUrl?.Trim(),
@@ -1326,7 +1326,7 @@ app.MapPut("/api/judges/{id}", (string id, UpdateJudgeDto dto, IArenaProjectStor
         existing.Role = dto.Role.Trim();
     }
 
-    if (!string.IsNullOrWhiteSpace(dto.AvatarUrl))
+    if (dto.AvatarUrl != null)
     {
         existing.AvatarUrl = dto.AvatarUrl.Trim();
     }

@@ -1,6 +1,7 @@
 import React, { useState, useEffect } from 'react';
 import { Sparkles, Flame, Radio, Clock, Pause, AlertTriangle } from 'lucide-react';
 import { useStageTimer } from '../../hooks/useStageTimer';
+import { JudgeAvatar } from '../JudgeAvatar';
 
 /**
  * StageHUD — Camada 2D cênica e pública do Telão 3D.
@@ -244,19 +245,21 @@ export function StageHUD({
                     : 'bg-black/40 border-white/5 opacity-80'
                 }`}
               >
-                {/* Foto do Jurado ou Fallback de Cadeira */}
+                {/* Foto do Jurado ou Fallback Sólido */}
                 <div className="relative">
-                  <img
-                    src={judge?.avatarUrl || '/samples/judges/camila.png'}
-                    alt={judge?.name || `Cadeira ${chairId}`}
-                    onError={(e) => {
-                      e.target.src = 'https://ui-avatars.com/api/?name=' + encodeURIComponent(judge?.name || `C ${chairId}`);
-                    }}
-                    className={`w-7 h-7 md:w-8 md:h-8 rounded-full object-cover border transition-all ${
+                  <JudgeAvatar
+                    avatarUrl={judge?.avatarUrl}
+                    name={judge?.name || `Cadeira ${chairId}`}
+                    sizeClass="w-7 h-7 md:w-8 md:h-8"
+                    roundedClass="rounded-full"
+                    borderClass={
                       isTurned
-                        ? 'border-emerald-400 ring-2 ring-emerald-500/50'
-                        : 'border-white/20 grayscale'
-                    }`}
+                        ? 'border border-emerald-400 ring-2 ring-emerald-500/50'
+                        : 'border border-white/20'
+                    }
+                    imgExtraClass={isTurned ? '' : 'grayscale'}
+                    iconClass={isTurned ? 'w-4 h-4 text-emerald-300' : 'w-4 h-4 text-slate-400'}
+                    fallbackColor="#1e293b"
                   />
                   {isTurned && (
                     <span className="absolute -top-1 -right-1 w-3 h-3 bg-emerald-400 border border-black rounded-full flex items-center justify-center animate-pulse">

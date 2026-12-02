@@ -1,4 +1,4 @@
-﻿using System.Collections.Concurrent;
+using System.Collections.Concurrent;
 using ArenaVoicePocBackend.Domain.DTOs;
 using ArenaVoicePocBackend.Domain.Entities;
 using ArenaVoicePocBackend.Domain.Enums;
@@ -1268,7 +1268,7 @@ public class ArenaProjectStore : IArenaProjectStore
                 Name = "Camila Farani",
                 Company = "G2 Capital",
                 Role = "Shark Investor & Chairwoman",
-                AvatarUrl = "/samples/judges/camila.png",
+                AvatarUrl = "",
                 Bio = "Investidora-anjo, fundadora da G2 Capital e referência nacional em venture capital e aceleração.",
                 Expertise = new[] { "Venture Capital", "SaaS", "Fintech" },
                 SocialUrl = "https://linkedin.com/in/camilafarani",
@@ -1283,7 +1283,7 @@ public class ArenaProjectStore : IArenaProjectStore
                 Name = "João Kepler",
                 Company = "Bossanova Investimentos",
                 Role = "Managing Partner",
-                AvatarUrl = "/samples/judges/kepler.png",
+                AvatarUrl = "",
                 Bio = "Referência em investimento-anjo e startups early stage na América Latina, autor e conselheiro.",
                 Expertise = new[] { "Early Stage", "Anjo", "Growth" },
                 SocialUrl = "https://linkedin.com/in/joaokepler",
@@ -1298,7 +1298,7 @@ public class ArenaProjectStore : IArenaProjectStore
                 Name = "Paula Bellizia",
                 Company = "Global Tech Ventures",
                 Role = "VP de Operações LatAm",
-                AvatarUrl = "/samples/judges/paula.png",
+                AvatarUrl = "",
                 Bio = "Líder executiva com trajetória destacada na expansão global de plataformas de tecnologia.",
                 Expertise = new[] { "Operações", "Tech", "Escala" },
                 SocialUrl = "https://linkedin.com/in/paulabellizia",
@@ -1313,7 +1313,7 @@ public class ArenaProjectStore : IArenaProjectStore
                 Name = "Carlos Wizard",
                 Company = "Sforza Holding",
                 Role = "Fundador & Investor",
-                AvatarUrl = "/samples/judges/carlos.png",
+                AvatarUrl = "",
                 Bio = "Empreendedor serial e investidor de private equity com foco em modelos de escala e canais.",
                 Expertise = new[] { "Franquias", "Consumo", "M&A" },
                 SocialUrl = "https://linkedin.com/in/carloswizardmartins",
@@ -1328,7 +1328,7 @@ public class ArenaProjectStore : IArenaProjectStore
                 Name = "Marina Silva Rocha",
                 Company = "InovAtiva Ventures",
                 Role = "Diretora de Inovação Aberta",
-                AvatarUrl = "/samples/judges/marina.png",
+                AvatarUrl = "",
                 Bio = "Especialista em corporate venture e conexão de ecossistemas de impacto sustentável e IA.",
                 Expertise = new[] { "ESG", "GovTech", "Open Innovation" },
                 SocialUrl = "https://linkedin.com/in/marinarochainov",

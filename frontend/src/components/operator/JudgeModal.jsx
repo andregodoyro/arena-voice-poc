@@ -1,4 +1,4 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useRef } from 'react';
 import {
   X,
   User,
@@ -12,7 +12,14 @@ import {
   AlertCircle,
   Loader2,
   CheckCircle,
+  Upload,
+  Trash2,
 } from 'lucide-react';
+import { projectsApi } from '../../api/projectsApi';
+import { isValidMediaUrl } from '../../utils/mediaValidation';
+import { JudgeAvatar } from '../JudgeAvatar';
+
+const ACCEPTED_IMAGE_TYPES = '.jpg,.jpeg,.png,.webp,.svg';
 
 /**
  * JudgeModal — Modal para cadastro e edição de jurados no catálogo global (Milestone 3E).
@@ -35,7 +42,9 @@ export function JudgeModal({
   const [email, setEmail] = useState('');
   const [socialUrl, setSocialUrl] = useState('');
   const [isActive, setIsActive] = useState(true);
+  const [isUploadingAvatar, setIsUploadingAvatar] = useState(false);
   const [errorMsg, setErrorMsg] = useState(null);
+  const avatarInputRef = useRef(null);
 
   useEffect(() => {
     if (initialJudge) {
@@ -52,7 +61,7 @@ export function JudgeModal({
       setName('');
       setCompany('');
       setRole('');
-      setAvatarUrl('/samples/judges/default-avatar.png');
+      setAvatarUrl('');
       setBio('');
       setExpertise('');
       setEmail('');
@@ -63,6 +72,23 @@ export function JudgeModal({
   }, [initialJudge, isOpen]);
 
   if (!isOpen) return null;
+
+  const handleAvatarUpload = async (e) => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+
+    setIsUploadingAvatar(true);
+    setErrorMsg(null);
+    try {
+      const result = await projectsApi.uploadMedia(file);
+      setAvatarUrl(result.url || '');
+    } catch (err) {
+      setErrorMsg(`Falha no upload da foto: ${err.message || 'Erro desconhecido'}`);
+    } finally {
+      setIsUploadingAvatar(false);
+      e.target.value = '';
+    }
+  };
 
   const handleSubmit = (e) => {
     e.preventDefault();
@@ -78,8 +104,9 @@ export function JudgeModal({
       setErrorMsg('O cargo é obrigatório.');
       return;
     }
-    if (!avatarUrl.trim()) {
-      setErrorMsg('A URL da foto/avatar é obrigatória.');
+    const trimmedAvatar = avatarUrl.trim();
+    if (trimmedAvatar && !isValidMediaUrl(trimmedAvatar)) {
+      setErrorMsg('A foto do jurado deve ser um upload válido, caminho local (/uploads/...) ou URL.');
       return;
     }
 
@@ -87,7 +114,7 @@ export function JudgeModal({
       name: name.trim(),
       company: company.trim(),
       role: role.trim(),
-      avatarUrl: avatarUrl.trim(),
+      avatarUrl: trimmedAvatar,
       bio: bio.trim() || null,
       expertise: expertise
         ? expertise.split(',').map((t) => t.trim()).filter(Boolean)
@@ -189,20 +216,69 @@ export function JudgeModal({
               />
             </div>
 
-            {/* URL da Foto/Avatar */}
-            <div>
-              <label className="block text-xs font-semibold text-gray-300 mb-1.5 flex items-center gap-1.5">
-                <ImageIcon className="w-3.5 h-3.5 text-purple-400" />
-                <span>URL da Foto / Avatar *</span>
-              </label>
-              <input
-                type="text"
-                value={avatarUrl}
-                onChange={(e) => setAvatarUrl(e.target.value)}
-                placeholder="/samples/judges/avatar.png ou https://..."
-                required
-                className="w-full px-3.5 py-2.5 rounded-xl bg-black/40 border border-white/10 text-white placeholder-gray-500 text-sm focus:outline-none focus:border-purple-500/50"
-              />
+            {/* Foto / Avatar com Upload Local (reutiliza POST /api/upload + projectsApi.uploadMedia) */}
+            <div className="md:col-span-2 p-3.5 rounded-xl bg-white/[0.02] border border-white/10 space-y-2.5">
+              <div className="flex items-center justify-between gap-2">
+                <div>
+                  <label className="text-xs font-semibold text-gray-300 flex items-center gap-1.5">
+                    <ImageIcon className="w-3.5 h-3.5 text-purple-400" />
+                    <span>Foto / Avatar do Jurado (Opcional)</span>
+                  </label>
+                  <p className="text-[11px] text-gray-500">
+                    Envie uma foto (.jpg, .png, .webp) ou deixe vazio para usar o avatar padrão.
+                  </p>
+                </div>
+                <input
+                  type="file"
+                  ref={avatarInputRef}
+                  accept={ACCEPTED_IMAGE_TYPES}
+                  className="hidden"
+                  onChange={handleAvatarUpload}
+                />
+                <button
+                  type="button"
+                  onClick={() => avatarInputRef.current?.click()}
+                  disabled={isUploadingAvatar || isSubmitting}
+                  className="px-3 py-1.5 rounded-lg text-xs font-medium bg-white/10 hover:bg-white/15 text-white flex items-center gap-1.5 transition-colors disabled:opacity-50"
+                >
+                  {isUploadingAvatar ? (
+                    <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                  ) : (
+                    <Upload className="w-3.5 h-3.5" />
+                  )}
+                  <span>Fazer Upload</span>
+                </button>
+              </div>
+
+              <div className="flex items-center gap-3">
+                <div className="relative group shrink-0">
+                  <JudgeAvatar
+                    avatarUrl={avatarUrl}
+                    name={name || 'Jurado'}
+                    sizeClass="w-12 h-12"
+                    roundedClass="rounded-xl"
+                    borderClass="border border-white/15"
+                  />
+                  {avatarUrl && (
+                    <button
+                      type="button"
+                      onClick={() => setAvatarUrl('')}
+                      title="Remover foto"
+                      className="absolute inset-0 rounded-xl bg-red-950/80 text-white flex items-center justify-center opacity-0 group-hover:opacity-100 transition-opacity"
+                    >
+                      <Trash2 className="w-4 h-4 text-red-300" />
+                    </button>
+                  )}
+                </div>
+
+                <input
+                  type="text"
+                  value={avatarUrl}
+                  onChange={(e) => setAvatarUrl(e.target.value)}
+                  placeholder="/uploads/... ou deixe em branco para fallback padrão"
+                  className="flex-1 px-3.5 py-2.5 rounded-xl bg-black/40 border border-white/10 text-white placeholder-gray-500 text-xs font-mono focus:outline-none focus:border-purple-500/50"
+                />
+              </div>
             </div>
 
             {/* E-mail (Preventivo) */}

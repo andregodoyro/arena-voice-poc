@@ -6,7 +6,7 @@ public record CreateJudgeDto(
     string Name,
     string Company,
     string Role,
-    string AvatarUrl,
+    string? AvatarUrl = null,
     string? Bio = null,
     string[]? Expertise = null,
     string? SocialUrl = null,

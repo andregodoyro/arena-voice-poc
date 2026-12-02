@@ -18,6 +18,7 @@ import {
 import { useOperatorContext } from '../../contexts/OperatorContext';
 import { judgesApi } from '../../api/judgesApi';
 import { JudgeModal } from '../../components/operator/JudgeModal';
+import { JudgeAvatar } from '../../components/JudgeAvatar';
 
 /**
  * OperatorJuryTab — Gestão da Banca Avaliadora e Catálogo Global de Jurados (/operator/jury) (Milestone 3E).
@@ -212,13 +213,12 @@ export function OperatorJuryTab() {
                 {/* Conteúdo do Jurado */}
                 {judge ? (
                   <div className="flex flex-col items-center text-center space-y-2 py-2">
-                    <img
-                      src={judge.avatarUrl || '/samples/judges/camila.png'}
-                      alt={judge.name}
-                      onError={(e) => {
-                        e.target.src = 'https://ui-avatars.com/api/?name=' + encodeURIComponent(judge.name);
-                      }}
-                      className="w-14 h-14 rounded-full object-cover border-2 border-purple-500/40 shadow-lg"
+                    <JudgeAvatar
+                      avatarUrl={judge.avatarUrl}
+                      name={judge.name}
+                      sizeClass="w-14 h-14"
+                      roundedClass="rounded-full"
+                      borderClass="border-2 border-purple-500/40 shadow-lg"
                     />
                     <div>
                       <h3 className="text-sm font-bold text-white truncate max-w-[150px]">{judge.name}</h3>
@@ -313,13 +313,12 @@ export function OperatorJuryTab() {
                   className="p-4 rounded-xl bg-black/40 border border-white/10 hover:border-white/20 transition-all flex flex-col justify-between space-y-3"
                 >
                   <div className="flex items-start gap-3">
-                    <img
-                      src={judge.avatarUrl || '/samples/judges/camila.png'}
-                      alt={judge.name}
-                      onError={(e) => {
-                        e.target.src = 'https://ui-avatars.com/api/?name=' + encodeURIComponent(judge.name);
-                      }}
-                      className="w-12 h-12 rounded-xl object-cover border border-white/10 shrink-0"
+                    <JudgeAvatar
+                      avatarUrl={judge.avatarUrl}
+                      name={judge.name}
+                      sizeClass="w-12 h-12"
+                      roundedClass="rounded-xl"
+                      borderClass="border border-white/10"
                     />
                     <div className="flex-1 min-w-0">
                       <div className="flex items-center justify-between gap-1">
@@ -458,10 +457,12 @@ export function OperatorJuryTab() {
                       }`}
                     >
                       <div className="flex items-center gap-3">
-                        <img
-                          src={judge.avatarUrl || '/samples/judges/camila.png'}
-                          alt={judge.name}
-                          className="w-10 h-10 rounded-full object-cover border border-white/10"
+                        <JudgeAvatar
+                          avatarUrl={judge.avatarUrl}
+                          name={judge.name}
+                          sizeClass="w-10 h-10"
+                          roundedClass="rounded-full"
+                          borderClass="border border-white/10"
                         />
                         <div>
                           <h4 className="text-xs font-bold text-white">{judge.name}</h4>
