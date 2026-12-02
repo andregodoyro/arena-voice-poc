@@ -260,6 +260,7 @@ else
     builder.Services.AddSingleton<IArenaProjectStore, PostgresArenaProjectStore>();
 }
 
+builder.Services.AddHostedService<ExperienceSchedulerWorker>();
 var app = builder.Build();
 
 // Guarda de Segurança de Startup em Produção explícita (Render / Docker / ASPNETCORE_ENVIRONMENT=Production)
@@ -876,7 +877,8 @@ app.MapGet("/api/state", (IArenaProjectStore store) =>
         currentEvent = store.GetCurrentEvent(),
         currentProject = store.GetCurrentProject(),
         pitchState = store.GetPitchState(),
-        jury = jury
+        jury = jury,
+        experience = store.GetExperienceState()
     });
 });
 
@@ -885,12 +887,58 @@ app.MapPost("/api/reset", async (IArenaProjectStore store, IHubContext<ArenaPocH
 {
     store.ResetChairs();
     Console.WriteLine("[POC] Todas as cadeiras foram resetadas pelo operador.");
+    await BroadcastExperienceTriggerAsync(store, hubContext, "ChairsReset");
     await hubContext.Clients.All.SendAsync("ChairsReset");
 
     return Results.Ok(new { message = "Todas as cadeiras foram resetadas.", chairs = store.GetChairStates() });
 }).RequireAuthorization(EndpointSecurityExtensions.PolicyOperatorOrAdmin);
 
 // GET /api/status — Health check rápido
+// GET /api/experience — Estado autoritativo e política do Stage (P6.2)
+app.MapGet("/api/experience", (IArenaProjectStore store) =>
+{
+    return Results.Ok(store.GetExperienceState());
+}).RequireAuthorization(EndpointSecurityExtensions.PolicyOperatorOrAdmin);
+
+// POST /api/experience — Atualiza experiência ativa, modo, presets ou regras (P6.2/P6.3)
+app.MapPost("/api/experience", async (UpdateExperienceRequestDto dto, HttpContext http, IArenaProjectStore store, IHubContext<ArenaPocHub> hubContext) =>
+{
+    var actor = http.User?.FindFirst(System.Security.Claims.ClaimTypes.Email)?.Value
+        ?? http.User?.Identity?.Name
+        ?? "Operator";
+    var result = store.UpdateExperience(dto, actor);
+    if (!result.Success)
+    {
+        return Results.BadRequest(new { error = result.ErrorMessage });
+    }
+
+    if (result.Changed)
+    {
+        await hubContext.Clients.All.SendAsync("ExperienceChanged", new
+        {
+            experience = result.State,
+            reason = result.TriggerReason ?? "OperatorUpdate",
+            timestamp = DateTimeOffset.UtcNow
+        });
+    }
+
+    return Results.Ok(result.State);
+}).RequireAuthorization(EndpointSecurityExtensions.PolicyOperatorOrAdmin);
+
+static async Task BroadcastExperienceTriggerAsync(IArenaProjectStore store, IHubContext<ArenaPocHub> hubContext, string trigger, string? detail = null)
+{
+    var trigRes = store.ApplyExperienceLifecycleTrigger(trigger, detail);
+    if (trigRes != null && trigRes.Changed)
+    {
+        await hubContext.Clients.All.SendAsync("ExperienceChanged", new
+        {
+            experience = trigRes.State,
+            reason = trigRes.TriggerReason ?? trigger,
+            timestamp = DateTimeOffset.UtcNow
+        });
+    }
+}
+
 app.MapGet("/api/status", () => Results.Ok(new
 {
     status = "ONLINE",
@@ -1186,6 +1234,7 @@ app.MapPut("/api/events/{id}", async (string id, UpdateEventDto dto, IArenaProje
 app.MapPost("/api/events/{id}/activate", async (string id, IArenaProjectStore store, IHubContext<ArenaPocHub> hubContext) =>
 {
     var result = store.ActivateEvent(id);
+    if (result.Success) { await BroadcastExperienceTriggerAsync(store, hubContext, "EventActivated", result.ActivatedEvent?.Id); }
     if (!result.Success)
     {
         return Results.NotFound(new { error = result.ErrorMessage, id });
@@ -1207,9 +1256,10 @@ app.MapPost("/api/events/{id}/activate", async (string id, IArenaProjectStore st
 }).RequireAuthorization(EndpointSecurityExtensions.PolicyOperatorOrAdmin);
 
 // POST /api/events/{id}/finish — Encerra formalmente o evento
-app.MapPost("/api/events/{id}/finish", (string id, IArenaProjectStore store) =>
+app.MapPost("/api/events/{id}/finish", async (string id, IArenaProjectStore store, IHubContext<ArenaPocHub> hubContext) =>
 {
     var finished = store.FinishEvent(id);
+    if (finished != null) { await BroadcastExperienceTriggerAsync(store, hubContext, "EventFinished", finished.Id); }
     return finished != null
         ? Results.Ok(new { success = true, finishedEvent = finished })
         : Results.NotFound(new { error = "Evento não encontrado.", id });
@@ -1663,6 +1713,7 @@ app.MapPost("/api/projects/{id}/select", async (string id, IArenaProjectStore st
     // Notifica reset de cadeiras
     await hubContext.Clients.All.SendAsync("ChairsReset");
 
+    await BroadcastExperienceTriggerAsync(store, hubContext, "ProjectSelected", result.CurrentProject?.Id);
     var activePitch = store.GetPitchState();
     await hubContext.Clients.All.SendAsync("PitchStageChanged", new
     {
@@ -1765,6 +1816,7 @@ app.MapPost("/api/pitch/transition", async (PitchTransitionDto dto, IArenaProjec
         timestamp = DateTimeOffset.UtcNow
     });
 
+    await BroadcastExperienceTriggerAsync(store, hubContext, result.CurrentStage.ToString(), state.ProjectId);
     // Se a rodada foi arquivada ao atingir Finished, emite evento SignalR RoundArchived
     if (result.ArchivedRound != null)
     {
@@ -1796,6 +1848,7 @@ app.MapPost("/api/pitch/transition", async (PitchTransitionDto dto, IArenaProjec
 app.MapPost("/api/pitch/reset", async (IArenaProjectStore store, IHubContext<ArenaPocHub> hubContext) =>
 {
     var resetResult = store.ResetPitch();
+    await BroadcastExperienceTriggerAsync(store, hubContext, "PitchReset", resetResult.ProjectId);
 
     await hubContext.Clients.All.SendAsync("ChairsReset");
     await hubContext.Clients.All.SendAsync("PitchStageChanged", new

@@ -30,6 +30,14 @@ namespace ArenaVoicePocBackend.Persistence.Migrations
                         .HasDefaultValue(1)
                         .HasColumnName("singleton_id");
 
+                    b.Property<string>("ActiveExperienceId")
+                        .IsRequired()
+                        .ValueGeneratedOnAdd()
+                        .HasMaxLength(64)
+                        .HasColumnType("character varying(64)")
+                        .HasDefaultValue("live-show")
+                        .HasColumnName("active_experience_id");
+
                     b.Property<string>("CurrentEventId")
                         .HasMaxLength(64)
                         .HasColumnType("character varying(64)")
@@ -43,6 +51,21 @@ namespace ArenaVoicePocBackend.Persistence.Migrations
                     b.Property<int>("CurrentStageDurationSeconds")
                         .HasColumnType("integer")
                         .HasColumnName("current_stage_duration_seconds");
+
+                    b.Property<string>("ExperienceControlMode")
+                        .IsRequired()
+                        .ValueGeneratedOnAdd()
+                        .HasMaxLength(16)
+                        .HasColumnType("character varying(16)")
+                        .HasDefaultValue("manual")
+                        .HasColumnName("experience_control_mode");
+
+                    b.Property<string>("ExperiencePolicyJson")
+                        .IsRequired()
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("text")
+                        .HasDefaultValue("{}")
+                        .HasColumnName("experience_policy_json");
 
                     b.Property<int?>("InterruptedStage")
                         .HasColumnType("integer")
@@ -81,6 +104,30 @@ namespace ArenaVoicePocBackend.Persistence.Migrations
                         .HasColumnType("boolean")
                         .HasDefaultValue(false)
                         .HasColumnName("recovered_from_crash");
+
+                    b.Property<string>("StandbyHeadline")
+                        .IsRequired()
+                        .ValueGeneratedOnAdd()
+                        .HasMaxLength(160)
+                        .HasColumnType("character varying(160)")
+                        .HasDefaultValue("BEM-VINDO À ARENA VOICE")
+                        .HasColumnName("standby_headline");
+
+                    b.Property<string>("StandbyPreset")
+                        .IsRequired()
+                        .ValueGeneratedOnAdd()
+                        .HasMaxLength(32)
+                        .HasColumnType("character varying(32)")
+                        .HasDefaultValue("welcome")
+                        .HasColumnName("standby_preset");
+
+                    b.Property<string>("StandbySubtext")
+                        .IsRequired()
+                        .ValueGeneratedOnAdd()
+                        .HasMaxLength(300)
+                        .HasColumnType("character varying(300)")
+                        .HasDefaultValue("As apresentações ao vivo começarão em instantes.")
+                        .HasColumnName("standby_subtext");
 
                     b.Property<double>("TotalPausedSeconds")
                         .HasColumnType("double precision")

@@ -48,6 +48,14 @@ public class PostgresArenaProjectStore : IArenaProjectStore
     private bool _hasReachedVoting = false;
     private DateTimeOffset? _currentRoundStartedAt = DateTimeOffset.UtcNow;
 
+    // P6.2: Estado autoritativo da experiência no Stage
+    private string _activeExperienceId = ExperienceCatalog.LiveShow;
+    private string _experienceControlMode = "manual";
+    private string _standbyPreset = "welcome";
+    private string _standbyHeadline = "BEM-VINDO À ARENA VOICE";
+    private string _standbySubtext = "As apresentações ao vivo começarão em instantes.";
+    private ExperiencePolicySettings _experiencePolicy = new();
+
     public PostgresArenaProjectStore(
         IDbContextFactory<ArenaDbContext> contextFactory,
         IAuditEventPublisher? auditPublisher = null,
@@ -86,7 +94,13 @@ public class PostgresArenaProjectStore : IArenaProjectStore
             InterruptedStage: _interruptedStage,
             RecoveredAt: _recoveredAt,
             LastCheckpointAt: _lastCheckpointAt,
-            LastUpdated: _lastUpdated
+            LastUpdated: _lastUpdated,
+            ActiveExperienceId: _activeExperienceId,
+            ExperienceControlMode: _experienceControlMode,
+            StandbyPreset: _standbyPreset,
+            StandbyHeadline: _standbyHeadline,
+            StandbySubtext: _standbySubtext,
+            ExperiencePolicyJson: ExperienceRuleEngine.SerializePolicy(_experiencePolicy)
         );
     }
 
@@ -116,6 +130,12 @@ public class PostgresArenaProjectStore : IArenaProjectStore
                     InterruptedStage = snapshot.InterruptedStage,
                     RecoveredAt = snapshot.RecoveredAt,
                     LastCheckpointAt = now,
+                    ActiveExperienceId = snapshot.ActiveExperienceId,
+                    ExperienceControlMode = snapshot.ExperienceControlMode,
+                    StandbyPreset = snapshot.StandbyPreset,
+                    StandbyHeadline = snapshot.StandbyHeadline,
+                    StandbySubtext = snapshot.StandbySubtext,
+                    ExperiencePolicyJson = snapshot.ExperiencePolicyJson,
                     LastUpdated = snapshot.LastUpdated
                 };
                 context.ActiveSessionState.Add(entity);
@@ -135,6 +155,12 @@ public class PostgresArenaProjectStore : IArenaProjectStore
                 entity.InterruptedStage = snapshot.InterruptedStage;
                 entity.RecoveredAt = snapshot.RecoveredAt;
                 entity.LastCheckpointAt = now;
+                entity.ActiveExperienceId = snapshot.ActiveExperienceId;
+                entity.ExperienceControlMode = snapshot.ExperienceControlMode;
+                entity.StandbyPreset = snapshot.StandbyPreset;
+                entity.StandbyHeadline = snapshot.StandbyHeadline;
+                entity.StandbySubtext = snapshot.StandbySubtext;
+                entity.ExperiencePolicyJson = snapshot.ExperiencePolicyJson;
                 entity.LastUpdated = snapshot.LastUpdated;
             }
 
@@ -264,6 +290,25 @@ public class PostgresArenaProjectStore : IArenaProjectStore
                     _interruptedStage = session.InterruptedStage;
                     _recoveredAt = session.RecoveredAt;
                     _lastCheckpointAt = session.LastCheckpointAt;
+                }
+
+                // 2b. Restaura Experiência do Stage e política de Standby (P6.2)
+                _activeExperienceId = ExperienceCatalog.IsValidExperienceId(session.ActiveExperienceId)
+                    ? ExperienceCatalog.NormalizeExperienceId(session.ActiveExperienceId)
+                    : ExperienceCatalog.LiveShow;
+                _experienceControlMode = ExperienceCatalog.IsValidControlMode(session.ExperienceControlMode)
+                    ? session.ExperienceControlMode.ToLowerInvariant()
+                    : "manual";
+                _standbyPreset = ExperienceCatalog.IsValidStandbyPreset(session.StandbyPreset)
+                    ? session.StandbyPreset.ToLowerInvariant()
+                    : "welcome";
+                _standbyHeadline = session.StandbyHeadline ?? string.Empty;
+                _standbySubtext = session.StandbySubtext ?? string.Empty;
+                _experiencePolicy = ExperienceRuleEngine.DeserializePolicy(session.ExperiencePolicyJson);
+
+                // removed extra block
+                if (true) { }
+                {
                 }
 
                 // 3. Restaura Estado das Cadeiras Físicas (turned_chairs)
@@ -2289,4 +2334,258 @@ public class PostgresArenaProjectStore : IArenaProjectStore
     public IReadOnlyDictionary<int, bool> GetChairStates() => _chairStates;
 
     public int GetActiveChairCount() => _chairStates.Values.Count(v => v);
+
+    // =========================================================================
+    // P6.2: ESTADO AUTORITATIVO DE EXPERIÊNCIAS (LIVE SHOW / STANDBY)
+    // =========================================================================
+    private ExperienceStateDto BuildExperienceDtoUnderLock() =>
+        ExperienceRuleEngine.BuildDto(
+            _activeExperienceId,
+            _experienceControlMode,
+            _standbyPreset,
+            _standbyHeadline,
+            _standbySubtext,
+            _experiencePolicy,
+            _lastUpdated
+        );
+
+    public ExperienceStateDto GetExperienceState()
+    {
+        lock (_contextLock)
+        {
+            return BuildExperienceDtoUnderLock();
+        }
+    }
+
+    public ExperienceUpdateResult UpdateExperience(UpdateExperienceRequestDto dto, string actor = "Operator")
+    {
+        var (ok, err) = ExperienceRuleEngine.ValidateUpdateRequest(dto);
+        if (!ok)
+        {
+            return new ExperienceUpdateResult(false, GetExperienceState(), ErrorMessage: err);
+        }
+
+        ActiveSessionSnapshot snapshot;
+        ExperienceStateDto beforeDto;
+        ExperienceStateDto afterDto;
+        bool expChanged = false;
+        bool anyChanged = false;
+        string? triggerReason = null;
+
+        lock (_contextLock)
+        {
+            beforeDto = BuildExperienceDtoUnderLock();
+            var now = DateTimeOffset.UtcNow;
+
+            if (dto.ControlMode != null)
+            {
+                var nextMode = dto.ControlMode.Trim().ToLowerInvariant();
+                if (_experienceControlMode != nextMode)
+                {
+                    _experienceControlMode = nextMode;
+                    anyChanged = true;
+                }
+                if (nextMode != "hybrid")
+                {
+                    _experiencePolicy.ManualOverrideActive = false;
+                }
+            }
+
+            if (dto.ResetManualOverride == true)
+            {
+                _experiencePolicy.ManualOverrideActive = false;
+                anyChanged = true;
+            }
+
+            if (dto.Policy != null)
+            {
+                ExperienceRuleEngine.ApplyPatchToPolicy(_experiencePolicy, dto.Policy);
+                anyChanged = true;
+            }
+
+            if (dto.StandbyPreset != null)
+            {
+                var nextPreset = dto.StandbyPreset.Trim().ToLowerInvariant();
+                _standbyPreset = nextPreset;
+                if (dto.StandbyHeadline == null && dto.StandbySubtext == null)
+                {
+                    var (defHead, defSub) = ExperienceCatalog.GetPresetDefaults(nextPreset);
+                    _standbyHeadline = defHead;
+                    _standbySubtext = defSub;
+                }
+                anyChanged = true;
+            }
+
+            if (dto.StandbyHeadline != null)
+            {
+                _standbyHeadline = dto.StandbyHeadline.Trim();
+                anyChanged = true;
+            }
+
+            if (dto.StandbySubtext != null)
+            {
+                _standbySubtext = dto.StandbySubtext.Trim();
+                anyChanged = true;
+            }
+
+            if (dto.ActiveExperienceId != null)
+            {
+                var target = ExperienceCatalog.NormalizeExperienceId(dto.ActiveExperienceId);
+                if (target != _activeExperienceId)
+                {
+                    _activeExperienceId = target;
+                    _experiencePolicy.LastActivatedAt = now;
+                    _experiencePolicy.PendingTargetExperienceId = null;
+                    _experiencePolicy.PendingTransitionAt = null;
+                    triggerReason = dto.IsManualAction == true ? "ManualSwitch" : "ApiUpdate";
+                    _experiencePolicy.LastTriggerReason = triggerReason;
+                    expChanged = true;
+                    anyChanged = true;
+                }
+                if (dto.IsManualAction == true && string.Equals(_experienceControlMode, "hybrid", StringComparison.OrdinalIgnoreCase))
+                {
+                    _experiencePolicy.ManualOverrideActive = true;
+                    anyChanged = true;
+                }
+            }
+
+            _lastUpdated = now;
+            afterDto = BuildExperienceDtoUnderLock();
+            snapshot = CreateSnapshotUnderLock();
+        }
+
+        PersistSnapshot(snapshot);
+
+        if (expChanged)
+        {
+            _auditPublisher?.Publish(new AuditEventRecord(
+                EventType: "ExperienceChanged",
+                AggregateType: "Experience",
+                AggregateId: afterDto.ActiveExperienceId,
+                ActorType: ActorType.Operator,
+                ActorName: actor,
+                ArenaEventId: _currentEventId,
+                ProjectId: _currentProjectId,
+                BeforeState: new { activeExperienceId = beforeDto.ActiveExperienceId, controlMode = beforeDto.ControlMode },
+                AfterState: new { activeExperienceId = afterDto.ActiveExperienceId, controlMode = afterDto.ControlMode, reason = triggerReason },
+                EventVersion: 1
+            ));
+        }
+        else if (anyChanged)
+        {
+            _auditPublisher?.Publish(new AuditEventRecord(
+                EventType: "ExperiencePolicyUpdated",
+                AggregateType: "Experience",
+                AggregateId: afterDto.ActiveExperienceId,
+                ActorType: ActorType.Operator,
+                ActorName: actor,
+                ArenaEventId: _currentEventId,
+                ProjectId: _currentProjectId,
+                AfterState: afterDto,
+                EventVersion: 1
+            ));
+        }
+
+        return new ExperienceUpdateResult(true, afterDto, expChanged, anyChanged, TriggerReason: triggerReason);
+    }
+
+    public ExperienceUpdateResult? ApplyExperienceLifecycleTrigger(string lifecycleEvent, string? detail = null)
+    {
+        ActiveSessionSnapshot? snapshot = null;
+        ExperienceStateDto stateDto;
+        bool changed = false;
+        bool expChanged = false;
+        string? reason = null;
+        string beforeExp;
+
+        lock (_contextLock)
+        {
+            beforeExp = _activeExperienceId;
+            var now = DateTimeOffset.UtcNow;
+            var currentExp = _activeExperienceId;
+            (changed, expChanged, reason) = ExperienceRuleEngine.EvaluateLifecycleEvent(
+                ref currentExp,
+                _experienceControlMode,
+                _experiencePolicy,
+                lifecycleEvent,
+                _pitchStage,
+                !string.IsNullOrEmpty(_currentProjectId),
+                now
+            );
+
+            if (!changed)
+            {
+                return null;
+            }
+
+            _activeExperienceId = currentExp;
+            _lastUpdated = now;
+            stateDto = BuildExperienceDtoUnderLock();
+            snapshot = CreateSnapshotUnderLock();
+        }
+
+        PersistSnapshot(snapshot);
+
+        _auditPublisher?.Publish(new AuditEventRecord(
+            EventType: expChanged ? "ExperienceChanged" : "ExperienceTriggerScheduled",
+            AggregateType: "Experience",
+            AggregateId: stateDto.ActiveExperienceId,
+            ActorType: ActorType.System,
+            ArenaEventId: _currentEventId,
+            ProjectId: _currentProjectId,
+            BeforeState: new { activeExperienceId = beforeExp },
+            AfterState: new { activeExperienceId = stateDto.ActiveExperienceId, reason = reason ?? lifecycleEvent, detail },
+            EventVersion: 1
+        ));
+
+        return new ExperienceUpdateResult(true, stateDto, expChanged, true, TriggerReason: reason ?? lifecycleEvent);
+    }
+
+    public ExperienceUpdateResult? ProcessPendingExperienceTransition()
+    {
+        ActiveSessionSnapshot? snapshot = null;
+        ExperienceStateDto stateDto;
+        string beforeExp;
+        string? reason;
+
+        lock (_contextLock)
+        {
+            if (!_experiencePolicy.PendingTransitionAt.HasValue || string.IsNullOrWhiteSpace(_experiencePolicy.PendingTargetExperienceId))
+            {
+                return null;
+            }
+
+            var now = DateTimeOffset.UtcNow;
+            if (now < _experiencePolicy.PendingTransitionAt.Value)
+            {
+                return null;
+            }
+
+            beforeExp = _activeExperienceId;
+            _activeExperienceId = ExperienceCatalog.NormalizeExperienceId(_experiencePolicy.PendingTargetExperienceId);
+            reason = _experiencePolicy.LastTriggerReason ?? "ScheduledTransition";
+            _experiencePolicy.LastActivatedAt = now;
+            _experiencePolicy.PendingTargetExperienceId = null;
+            _experiencePolicy.PendingTransitionAt = null;
+            _lastUpdated = now;
+            stateDto = BuildExperienceDtoUnderLock();
+            snapshot = CreateSnapshotUnderLock();
+        }
+
+        PersistSnapshot(snapshot);
+
+        _auditPublisher?.Publish(new AuditEventRecord(
+            EventType: "ExperienceChanged",
+            AggregateType: "Experience",
+            AggregateId: stateDto.ActiveExperienceId,
+            ActorType: ActorType.System,
+            ArenaEventId: _currentEventId,
+            ProjectId: _currentProjectId,
+            BeforeState: new { activeExperienceId = beforeExp },
+            AfterState: new { activeExperienceId = stateDto.ActiveExperienceId, reason },
+            EventVersion: 1
+        ));
+
+        return new ExperienceUpdateResult(true, stateDto, beforeExp != stateDto.ActiveExperienceId, true, TriggerReason: reason);
+    }
 }

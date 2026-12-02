@@ -25,5 +25,12 @@ public class ActiveSessionState
     // Milestone 4B: Metadados operacionais de auditoria de snapshot
     public DateTimeOffset? LastCheckpointAt { get; set; }
 
+    public string ActiveExperienceId { get; set; } = "live-show";
+    public string ExperienceControlMode { get; set; } = "manual";
+    public string StandbyPreset { get; set; } = "welcome";
+    public string StandbyHeadline { get; set; } = "BEM-VINDO À ARENA VOICE";
+    public string StandbySubtext { get; set; } = "As apresentações ao vivo começarão em instantes.";
+    public string ExperiencePolicyJson { get; set; } = "{}";
+
     public DateTimeOffset LastUpdated { get; set; } = DateTimeOffset.UtcNow;
 }

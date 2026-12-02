@@ -53,6 +53,42 @@ public class ActiveSessionStateConfiguration : IEntityTypeConfiguration<ActiveSe
         builder.Property(s => s.LastCheckpointAt)
             .HasColumnName("last_checkpoint_at");
 
+        builder.Property(s => s.ActiveExperienceId)
+            .HasColumnName("active_experience_id")
+            .HasMaxLength(64)
+            .HasDefaultValue("live-show")
+            .IsRequired();
+
+        builder.Property(s => s.ExperienceControlMode)
+            .HasColumnName("experience_control_mode")
+            .HasMaxLength(16)
+            .HasDefaultValue("manual")
+            .IsRequired();
+
+        builder.Property(s => s.StandbyPreset)
+            .HasColumnName("standby_preset")
+            .HasMaxLength(32)
+            .HasDefaultValue("welcome")
+            .IsRequired();
+
+        builder.Property(s => s.StandbyHeadline)
+            .HasColumnName("standby_headline")
+            .HasMaxLength(160)
+            .HasDefaultValue("BEM-VINDO À ARENA VOICE")
+            .IsRequired();
+
+        builder.Property(s => s.StandbySubtext)
+            .HasColumnName("standby_subtext")
+            .HasMaxLength(300)
+            .HasDefaultValue("As apresentações ao vivo começarão em instantes.")
+            .IsRequired();
+
+        builder.Property(s => s.ExperiencePolicyJson)
+            .HasColumnName("experience_policy_json")
+            .HasColumnType("text")
+            .HasDefaultValue("{}")
+            .IsRequired();
+
         builder.Property(s => s.LastUpdated).HasColumnName("last_updated").IsRequired();
 
         // Foreign keys opcionais apontando para evento e projeto atuais (ON DELETE SET NULL)

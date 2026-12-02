@@ -21,5 +21,11 @@ public record ActiveSessionSnapshot(
     PitchStage? InterruptedStage,
     DateTimeOffset? RecoveredAt,
     DateTimeOffset? LastCheckpointAt,
-    DateTimeOffset LastUpdated
+    DateTimeOffset LastUpdated,
+    string ActiveExperienceId = "live-show",
+    string ExperienceControlMode = "manual",
+    string StandbyPreset = "welcome",
+    string StandbyHeadline = "BEM-VINDO À ARENA VOICE",
+    string StandbySubtext = "As apresentações ao vivo começarão em instantes.",
+    string ExperiencePolicyJson = "{}"
 );

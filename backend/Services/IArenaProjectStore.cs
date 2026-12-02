@@ -146,4 +146,10 @@ public interface IArenaProjectStore
     Project AddProject(Project project);
     bool UpdateProject(Project project);
     DeleteProjectResult DeleteProject(string projectId);
+
+    // Experiências do Stage (P6.2 / P6.3)
+    ExperienceStateDto GetExperienceState();
+    ExperienceUpdateResult UpdateExperience(UpdateExperienceRequestDto dto, string actor = "Operator");
+    ExperienceUpdateResult? ApplyExperienceLifecycleTrigger(string lifecycleEvent, string? detail = null);
+    ExperienceUpdateResult? ProcessPendingExperienceTransition();
 }
