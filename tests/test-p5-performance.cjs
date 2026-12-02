@@ -39,6 +39,7 @@ async function run() {
   const chairSrc = read('frontend/src/components/Chair.jsx');
   const sceneSrc = read('frontend/src/components/StudioScene.jsx');
   const canvasSrc = read('frontend/src/components/StudioCanvas.jsx');
+  const registrySrc = read('frontend/src/experiences/experienceRegistry.js');
 
   // P5.1 — Crowd animation & memory
   check('P5.1-01: Pool compartilhado de materiais + dispose por refCount em CrowdBleachers3D', () => {
@@ -73,12 +74,12 @@ async function run() {
     assert(dirBlock.includes('shadow-normalBias'), 'DirectionalLight deve configurar shadow-normalBias');
   });
 
-  check('P5.2-03: StudioCanvas usa ContactShadows frames={1}, dpr={[1, 1.5]} e preserveDrawingBuffer: false', () => {
+  check('P5.2-03: LiveShowScene usa ContactShadows frames={1} e StudioCanvas usa dpr={[1, 1.5]} + preserveDrawingBuffer: false', () => {
     assert(canvasSrc.includes('dpr={[1, 1.5]}'), 'Canvas dpr deveria ser [1, 1.5]');
     assert(canvasSrc.includes('preserveDrawingBuffer: false'), 'preserveDrawingBuffer deveria ser false');
-    const csBlock = canvasSrc.match(/<ContactShadows[\s\S]*?\/>/)?.[0] || '';
-    assert(csBlock.includes('frames={1}'), 'ContactShadows deveria usar frames={1}');
-    assert(csBlock.includes('resolution={512}'), 'ContactShadows deveria definir resolution={512}');
+    const csBlock = registrySrc.match(/ContactShadows,\s*\{[\s\S]*?\}/)?.[0] || '';
+    assert(csBlock.includes('frames: 1'), 'ContactShadows deveria usar frames: 1');
+    assert(csBlock.includes('resolution: 512'), 'ContactShadows deveria definir resolution: 512');
   });
 
   // P5.3 — Adaptive Quality & Complement Fallback

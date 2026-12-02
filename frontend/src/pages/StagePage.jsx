@@ -1,4 +1,4 @@
-import React, { useContext, useEffect, useRef, useState } from 'react';
+import React, { useContext, useEffect, useState } from 'react';
 import { getExperienceDefinition } from '../experiences/experienceRegistry';
 import { StudioCanvas } from '../components/StudioCanvas';
 import { AudioUnlockOverlay } from '../components/stage/AudioUnlockOverlay';
@@ -40,21 +40,15 @@ export function StagePage({
   const authoritativeExperienceId = experienceState?.activeExperienceId || 'live-show';
   const [renderedExperienceId, setRenderedExperienceId] = useState(authoritativeExperienceId);
   const [curtainOpacity, setCurtainOpacity] = useState(0);
-  const transitionTimersRef = useRef([]);
 
   useEffect(() => {
-    const clearPendingTimers = () => {
-      for (const id of transitionTimersRef.current) {
-        window.clearTimeout(id);
-      }
-      transitionTimersRef.current = [];
-    };
-
     if (authoritativeExperienceId === renderedExperienceId) {
-      return clearPendingTimers;
+      const fadeInTimer = window.setTimeout(() => {
+        setCurtainOpacity(0);
+      }, 140);
+      return () => window.clearTimeout(fadeInTimer);
     }
 
-    clearPendingTimers();
     const nextDef = getExperienceDefinition(authoritativeExperienceId);
     nextDef.preload?.();
 
@@ -64,14 +58,12 @@ export function StagePage({
 
     const swapSceneTimer = window.setTimeout(() => {
       setRenderedExperienceId(authoritativeExperienceId);
-      const fadeInTimer = window.setTimeout(() => {
-        setCurtainOpacity(0);
-      }, 140);
-      transitionTimersRef.current.push(fadeInTimer);
     }, 420);
 
-    transitionTimersRef.current.push(fadeStartTimer, swapSceneTimer);
-    return clearPendingTimers;
+    return () => {
+      window.clearTimeout(fadeStartTimer);
+      window.clearTimeout(swapSceneTimer);
+    };
   }, [authoritativeExperienceId, renderedExperienceId]);
 
   const activeDefinition = getExperienceDefinition(renderedExperienceId);

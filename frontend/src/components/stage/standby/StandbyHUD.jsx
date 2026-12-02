@@ -26,7 +26,10 @@ export function StandbyHUD({ currentEvent = null, experienceState = null }) {
   const showMessageCard = preset !== 'scene-only' && Boolean(headline || subtext);
 
   return (
-    <div className="absolute inset-0 pointer-events-none z-10 flex flex-col justify-between p-5 md:p-10 select-none overflow-hidden">
+    <div
+      data-testid="standby-hud"
+      className="absolute inset-0 pointer-events-none z-10 flex flex-col justify-between p-5 md:p-10 select-none overflow-hidden"
+    >
       {/* Top Bar mínima: apenas identidade institucional do evento */}
       <header className="flex items-start justify-between w-full">
         <div

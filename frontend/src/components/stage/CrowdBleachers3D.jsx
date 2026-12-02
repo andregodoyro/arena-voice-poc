@@ -165,6 +165,16 @@ function prepareCrowdSector(rawScene) {
   return { wrapper, root };
 }
 
+function disposeRootSkeletons(root) {
+  const seen = new Set();
+  root?.traverse?.((obj) => {
+    if (obj?.isSkinnedMesh && obj.skeleton && !seen.has(obj.skeleton)) {
+      seen.add(obj.skeleton);
+      obj.skeleton.dispose();
+    }
+  });
+}
+
 function CrowdSectorInstance({
   sector,
   sectorIndex,
@@ -180,6 +190,7 @@ function CrowdSectorInstance({
 
     if (!animations || animations.length === 0) {
       return () => {
+        disposeRootSkeletons(root);
         releaseMaterialPoolRef(scene);
       };
     }
@@ -214,6 +225,7 @@ function CrowdSectorInstance({
       if (clip) {
         mixer.uncacheClip(clip);
       }
+      disposeRootSkeletons(root);
       releaseMaterialPoolRef(scene);
     };
   }, [scene, root, animations, sector.id, sector.tier, sector.position, sector.phaseOffset, sectorIndex, registryRef]);

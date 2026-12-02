@@ -412,7 +412,7 @@ export function ExperienceModeControl() {
   const policy = experienceState?.policy || {};
   const isStandby = activeId === 'standby-station';
   const isPitchActive = ACTIVE_PITCH_STAGES.has(pitchState?.stage);
-  const isBreakActive = policy.lastTriggerReason === 'operator-break-started' && isStandby;
+  const isBreakActive = isStandby && experienceState?.standbyPreset === 'interval';
 
   const remainingDelaySec =
     pendingTransitionAt && pendingTargetId
@@ -490,7 +490,7 @@ export function ExperienceModeControl() {
             data-testid="activate-standby-btn"
             onClick={() =>
               dispatchUpdate(
-                { action: 'activate-standby', targetExperienceId: 'standby-station' },
+                { activeExperienceId: 'standby-station', isManualAction: true },
                 'Standby CPTM ativado no Telão'
               )
             }
@@ -510,7 +510,7 @@ export function ExperienceModeControl() {
             data-testid="activate-live-show-btn"
             onClick={() =>
               dispatchUpdate(
-                { action: 'activate-live-show', targetExperienceId: 'live-show' },
+                { activeExperienceId: 'live-show', isManualAction: true },
                 'Live Show restaurado no Telão'
               )
             }
@@ -529,7 +529,18 @@ export function ExperienceModeControl() {
             disabled={isSubmitting}
             data-testid="toggle-break-btn"
             onClick={() =>
-              dispatchUpdate({ action: isBreakActive ? 'end-break' : 'start-break' })
+              dispatchUpdate(
+                isBreakActive
+                  ? { activeExperienceId: 'live-show', isManualAction: true }
+                  : {
+                      activeExperienceId: 'standby-station',
+                      standbyPreset: 'interval',
+                      standbyHeadline: 'INTERVALO NA ARENA',
+                      standbySubtext: 'Voltamos em instantes com o próximo bloco de apresentações.',
+                      isManualAction: true,
+                    },
+                isBreakActive ? 'Intervalo encerrado — retornando ao Live Show' : 'Intervalo ativado no Telão'
+              )
             }
             className={`px-3 py-2 rounded-xl text-xs font-semibold border flex items-center gap-1.5 transition-colors cursor-pointer ${
               isBreakActive
@@ -547,7 +558,7 @@ export function ExperienceModeControl() {
               type="button"
               disabled={isSubmitting}
               data-testid="clear-override-btn"
-              onClick={() => dispatchUpdate({ action: 'clear-override' }, 'Override manual limpo')}
+              onClick={() => dispatchUpdate({ resetManualOverride: true }, 'Override manual limpo')}
               className="px-3 py-2 rounded-xl text-xs font-semibold border border-amber-400/40 bg-amber-950/40 hover:bg-amber-900/50 text-amber-200 flex items-center gap-1.5 cursor-pointer"
             >
               <RotateCcw className="w-3.5 h-3.5" />
@@ -573,7 +584,7 @@ export function ExperienceModeControl() {
           <button
             type="button"
             disabled={isSubmitting}
-            onClick={() => dispatchUpdate({ action: 'activate-live-show', targetExperienceId: 'live-show' })}
+            onClick={() => dispatchUpdate({ activeExperienceId: 'live-show', isManualAction: true })}
             className="px-3 py-1.5 rounded-lg bg-amber-500 hover:bg-amber-400 text-slate-950 text-xs font-bold cursor-pointer"
           >
             Voltar ao Live Show agora
