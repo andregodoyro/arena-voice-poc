@@ -80,11 +80,12 @@ async function run() {
     assert(nextCycle.visible && nextCycle.z < -80, 'Ciclo seguinte deve reiniciar suavemente de -Z');
   });
 
-  test('P6.3-04: StandbyHUD oculta placar 0/5, cadeiras, jurados e não possui botões interativos', () => {
+  test('P6.3-04: StandbyHUD oculta placar 0/5, cadeiras, jurados, cartão de boas-vindas e não possui botões interativos', () => {
     assert(!hudSrc.includes('<button'), 'StandbyHUD não pode ter botões operacionais');
     assert(!hudSrc.includes('Apoio da Banca'), 'Não deve mostrar placar de banca');
     assert(!hudSrc.includes('jury'), 'Não deve mostrar dock de jurados');
-    assert(hudSrc.includes("preset !== 'scene-only'"), 'Deve suportar preset scene-only');
+    assert(!hudSrc.includes('BEM-VINDO'), 'Não deve mostrar cartão de boas-vindas no Stand-by');
+    assert(hudSrc.includes('Arena em Stand-by'), 'Deve preservar indicador Arena em Stand-by');
   });
 
   console.log(`\n[test-p6-standby-scene] PASS: ${passed} | FAIL: ${failed} | TOTAL: ${passed + failed}\n`);

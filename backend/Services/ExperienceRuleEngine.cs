@@ -118,6 +118,8 @@ public static class ExperienceRuleEngine
             policy.DefaultSessionExperienceId = ExperienceCatalog.NormalizeExperienceId(patch.DefaultSessionExperienceId);
         if (patch.StandbyAudioEnabled.HasValue)
             policy.StandbyAudioEnabled = patch.StandbyAudioEnabled.Value;
+        if (patch.StandbyCameraPreset != null)
+            policy.StandbyCameraPreset = ExperienceCatalog.NormalizeStandbyCameraPreset(patch.StandbyCameraPreset);
     }
 
     /// <summary>

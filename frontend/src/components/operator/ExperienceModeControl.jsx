@@ -10,8 +10,13 @@ import {
   Coffee,
   Sparkles,
   Volume2,
+  Camera,
 } from 'lucide-react';
 import { useOperatorContext } from '../../contexts/OperatorContext';
+import {
+  DEFAULT_STANDBY_CAMERA_PRESET,
+  STANDBY_CAMERA_PRESETS,
+} from '../../experiences/experienceRegistry';
 
 const CONTROL_MODES = [
   { id: 'manual', label: 'Manual', hint: 'Operador decide todas as trocas' },
@@ -19,38 +24,7 @@ const CONTROL_MODES = [
   { id: 'hybrid', label: 'Híbrido', hint: 'Automático com override manual' },
 ];
 
-const STANDBY_PRESETS = [
-  {
-    id: 'welcome',
-    label: 'Boas-vindas',
-    headline: 'Bem-vindos ao Arena Voice',
-    subtext: 'A experiência começará em breve',
-  },
-  {
-    id: 'interval',
-    label: 'Intervalo',
-    headline: 'Voltamos em instantes',
-    subtext: 'Intervalo técnico',
-  },
-  {
-    id: 'waiting-next',
-    label: 'Próximo pitch',
-    headline: 'Prepare-se para o próximo projeto',
-    subtext: 'Em instantes no palco',
-  },
-  {
-    id: 'closing',
-    label: 'Encerramento',
-    headline: 'Obrigado por acompanhar o Arena Voice',
-    subtext: 'Evento encerrado',
-  },
-  {
-    id: 'scene-only',
-    label: 'Somente cena 3D',
-    headline: '',
-    subtext: '',
-  },
-];
+const STANDBY_CAMERA_OPTIONS = Object.values(STANDBY_CAMERA_PRESETS);
 
 const TRIGGER_OPTIONS = [
   {
@@ -90,9 +64,6 @@ const ACTIVE_PITCH_STAGES = new Set(['PitchRunning', 'QA', 'VotingOpen']);
 function createDraftFromState(experienceState) {
   const policy = experienceState?.policy || {};
   return {
-    standbyPreset: experienceState?.standbyPreset || 'welcome',
-    standbyHeadline: experienceState?.standbyHeadline ?? 'Bem-vindos ao Arena Voice',
-    standbySubtext: experienceState?.standbySubtext ?? 'A experiência começará em breve',
     triggerOnEventStartBeforeFirstPitch: Boolean(policy.triggerOnEventStartBeforeFirstPitch),
     triggerWhenNoActiveProject: Boolean(policy.triggerWhenNoActiveProject),
     triggerAfterPitchFinished: Boolean(policy.triggerAfterPitchFinished),
@@ -106,6 +77,7 @@ function createDraftFromState(experienceState) {
     afterEventBehavior: policy.afterEventBehavior || 'switch-to-standby',
     defaultSessionExperienceId: policy.defaultSessionExperienceId || 'live-show',
     standbyAudioEnabled: policy.standbyAudioEnabled !== false,
+    standbyCameraPreset: policy.standbyCameraPreset || DEFAULT_STANDBY_CAMERA_PRESET,
   };
 }
 
@@ -124,6 +96,7 @@ function buildPolicyPayload(draft) {
     afterEventBehavior: draft.afterEventBehavior,
     defaultSessionExperienceId: draft.defaultSessionExperienceId,
     standbyAudioEnabled: draft.standbyAudioEnabled,
+    standbyCameraPreset: draft.standbyCameraPreset || DEFAULT_STANDBY_CAMERA_PRESET,
   };
 }
 
@@ -140,28 +113,17 @@ function ExperiencePolicyForm({ experienceState, isSubmitting, onApplyConfig }) 
     setDraft((prev) => ({ ...prev, ...patch }));
   };
 
-  const handleSelectPreset = async (preset) => {
-    const nextDraft = {
-      ...draft,
-      standbyPreset: preset.id,
-      standbyHeadline: preset.headline,
-      standbySubtext: preset.subtext,
-    };
-    setDraft(nextDraft);
+  const handleSelectCameraPreset = async (cameraPresetId) => {
+    setDraft((prev) => ({ ...prev, standbyCameraPreset: cameraPresetId }));
     setDirty(false);
     await onApplyConfig({
-      standbyPreset: preset.id,
-      standbyHeadline: preset.headline,
-      standbySubtext: preset.subtext,
+      policy: { standbyCameraPreset: cameraPresetId },
     });
   };
 
   const handleSave = async (e) => {
     e.preventDefault();
     const ok = await onApplyConfig({
-      standbyPreset: draft.standbyPreset,
-      standbyHeadline: draft.standbyHeadline,
-      standbySubtext: draft.standbySubtext,
       policy: buildPolicyPayload(draft),
     });
     if (ok) {
@@ -171,11 +133,12 @@ function ExperiencePolicyForm({ experienceState, isSubmitting, onApplyConfig }) 
 
   return (
     <form onSubmit={handleSave} className="space-y-4 pt-3 border-t border-white/10">
-      {/* Presets e Mensagens do Telão */}
+      {/* Câmera Configurável do Stand-by */}
       <div className="space-y-2.5">
         <div className="flex items-center justify-between gap-2">
-          <span className="text-[11px] font-semibold uppercase tracking-wider text-gray-400">
-            Preset e Mensagem do Standby
+          <span className="text-[11px] font-semibold uppercase tracking-wider text-gray-400 flex items-center gap-1.5">
+            <Camera className="w-3.5 h-3.5 text-sky-400" />
+            Enquadramento da Câmera (Stand-by)
           </span>
           {dirty && (
             <span className="text-[10px] font-semibold text-amber-300 bg-amber-950/50 border border-amber-500/30 px-2 py-0.5 rounded-full">
@@ -184,60 +147,28 @@ function ExperiencePolicyForm({ experienceState, isSubmitting, onApplyConfig }) 
           )}
         </div>
 
-        <div className="flex flex-wrap gap-1.5">
-          {STANDBY_PRESETS.map((preset) => {
-            const selected = draft.standbyPreset === preset.id;
+        <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
+          {STANDBY_CAMERA_OPTIONS.map((cam) => {
+            const selected = draft.standbyCameraPreset === cam.id;
             return (
               <button
-                key={preset.id}
+                key={cam.id}
                 type="button"
                 disabled={isSubmitting}
-                data-testid={`standby-preset-${preset.id}`}
-                onClick={() => handleSelectPreset(preset)}
-                className={`px-2.5 py-1.5 rounded-lg text-xs font-medium border transition-colors cursor-pointer ${
+                data-testid={`standby-camera-${cam.id}`}
+                onClick={() => handleSelectCameraPreset(cam.id)}
+                className={`p-2.5 rounded-xl text-left border transition-colors cursor-pointer ${
                   selected
-                    ? 'bg-sky-500/20 border-sky-400/50 text-sky-200'
+                    ? 'bg-sky-500/20 border-sky-400/50 text-sky-100'
                     : 'bg-white/5 border-white/10 text-gray-300 hover:bg-white/10 hover:text-white'
                 }`}
               >
-                {preset.label}
+                <span className="text-xs font-semibold block">{cam.label}</span>
+                <span className="text-[10px] text-gray-400 block mt-0.5 leading-snug">{cam.description}</span>
               </button>
             );
           })}
         </div>
-
-        {draft.standbyPreset !== 'scene-only' && (
-          <div className="grid grid-cols-1 md:grid-cols-2 gap-2.5">
-            <label className="block">
-              <span className="text-[10px] text-gray-400 uppercase tracking-wider block mb-1">
-                Headline no Telão
-              </span>
-              <input
-                type="text"
-                maxLength={140}
-                data-testid="standby-headline-input"
-                value={draft.standbyHeadline}
-                onChange={(e) => patchDraft({ standbyHeadline: e.target.value })}
-                placeholder="Bem-vindos ao Arena Voice"
-                className="w-full px-3 py-2 rounded-xl bg-slate-950/70 border border-white/10 text-xs text-white focus:outline-none focus:border-sky-400/60"
-              />
-            </label>
-            <label className="block">
-              <span className="text-[10px] text-gray-400 uppercase tracking-wider block mb-1">
-                Subtítulo no Telão
-              </span>
-              <input
-                type="text"
-                maxLength={220}
-                data-testid="standby-subtext-input"
-                value={draft.standbySubtext}
-                onChange={(e) => patchDraft({ standbySubtext: e.target.value })}
-                placeholder="A experiência começará em breve"
-                className="w-full px-3 py-2 rounded-xl bg-slate-950/70 border border-white/10 text-xs text-white focus:outline-none focus:border-sky-400/60"
-              />
-            </label>
-          </div>
-        )}
       </div>
 
       {/* Regras Personalizáveis de Automação */}

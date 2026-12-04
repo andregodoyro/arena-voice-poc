@@ -45,7 +45,6 @@ export function StandbyStationScene({ branding = {} }) {
 
   const trainGroupRef = useRef(null);
   const elapsedRef = useRef(2.0); // Inicia com o trem já adentrando a estação
-  const baseCameraPosRef = useRef(new THREE.Vector3(16.5, 5.2, 22.0));
 
   const primaryColor = branding?.primaryColor || '#d90429';
 
@@ -105,7 +104,7 @@ export function StandbyStationScene({ branding = {} }) {
     };
   }, [trainConsist]);
 
-  useFrame((state, delta) => {
+  useFrame((_, delta) => {
     const dt = Math.min(delta, 0.05);
     elapsedRef.current += dt;
 
@@ -113,14 +112,6 @@ export function StandbyStationScene({ branding = {} }) {
       const { z, visible } = computeTrainKinematics(elapsedRef.current);
       trainGroupRef.current.position.z = z;
       trainGroupRef.current.visible = visible;
-    }
-
-    // Movimento ambiente sutil e contínuo da câmera 3/4 sem interromper OrbitControls
-    const t = elapsedRef.current;
-    const base = baseCameraPosRef.current;
-    if (state.camera) {
-      state.camera.position.x = base.x + Math.sin(t * 0.14) * 1.1;
-      state.camera.position.y = base.y + Math.sin(t * 0.19) * 0.25;
     }
   });
 

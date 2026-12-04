@@ -34,8 +34,12 @@ function run() {
   for (const mode of ["id: 'manual'", "id: 'automatic'", "id: 'hybrid'"]) {
     assert(controlSrc.includes(mode), `ExperienceModeControl missing mode ${mode}`);
   }
-  for (const preset of ["id: 'welcome'", "id: 'interval'", "id: 'waiting-next'", "id: 'closing'", "id: 'scene-only'"]) {
-    assert(controlSrc.includes(preset), `ExperienceModeControl missing preset ${preset}`);
+  for (const camKey of ['standbyCameraPreset', 'standby-camera-']) {
+    assert(controlSrc.includes(camKey), `ExperienceModeControl missing standby camera control ${camKey}`);
+  }
+  const registrySrc = read('frontend/src/experiences/experienceRegistry.js');
+  for (const camPreset of ["'frontal-hero'", "'platform-wide'", "'station-angle'"]) {
+    assert(registrySrc.includes(camPreset), `experienceRegistry missing standby camera preset ${camPreset}`);
   }
   for (const trigger of [
     'triggerOnEventStartBeforeFirstPitch',

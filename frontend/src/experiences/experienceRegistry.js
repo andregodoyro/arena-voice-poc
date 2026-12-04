@@ -10,6 +10,48 @@ import {
 } from '../components/stage/standby/standbyUtils';
 import { StandbyHUD } from '../components/stage/standby/StandbyHUD';
 
+export const DEFAULT_STANDBY_CAMERA_PRESET = 'frontal-hero';
+
+export const STANDBY_CAMERA_PRESETS = Object.freeze({
+  'frontal-hero': {
+    id: 'frontal-hero',
+    label: 'Frontal Cinematográfico',
+    description: 'Enquadramento frontal destacando estação e trem na Via 2.',
+    position: [2.2, 2.9, 24.5],
+    target: [0, 1.8, -2.0],
+    fov: 46,
+  },
+  'platform-wide': {
+    id: 'platform-wide',
+    label: 'Plataforma Ampla',
+    description: 'Visão aberta das plataformas, escadas e composição.',
+    position: [0.0, 2.8, 28.5],
+    target: [0, 2.0, 0],
+    fov: 56,
+  },
+  'station-angle': {
+    id: 'station-angle',
+    label: 'Ângulo da Estação',
+    description: 'Enquadramento angular próximo na plataforma junto ao trem.',
+    position: [2.8, 2.5, 19.5],
+    target: [-0.6, 1.8, -3.0],
+    fov: 48,
+  },
+});
+
+export function getStandbyCameraPreset(presetId, aspectRatio = 16 / 9) {
+  const normalized = typeof presetId === 'string' ? presetId.trim().toLowerCase() : '';
+  const base = STANDBY_CAMERA_PRESETS[normalized] || STANDBY_CAMERA_PRESETS[DEFAULT_STANDBY_CAMERA_PRESET];
+  const safeAspect = Number.isFinite(aspectRatio) && aspectRatio > 0 ? aspectRatio : 16 / 9;
+  const narrowDelta = Math.max(0, 1.55 - Math.max(0.75, safeAspect));
+  const responsiveFov = Math.min(66, +(base.fov + narrowDelta * 12).toFixed(2));
+  return {
+    ...base,
+    baseFov: base.fov,
+    fov: responsiveFov,
+  };
+}
+
 function preloadStandbyModels() {
   useGLTF.preload(STATION_GLB_PATH, false, true);
   useGLTF.preload(CPTM_TRAIN_GLB_PATH, false, true);
@@ -80,9 +122,10 @@ export const EXPERIENCE_REGISTRY = Object.freeze({
     hudComponent: StandbyHUD,
     cameraPreset: {
       supportsViewParam: false,
-      position: [16.5, 5.2, 22.0],
-      target: [0, 2.2, 0],
-      fov: 46,
+      lockControls: true,
+      position: STANDBY_CAMERA_PRESETS['frontal-hero'].position,
+      target: STANDBY_CAMERA_PRESETS['frontal-hero'].target,
+      fov: STANDBY_CAMERA_PRESETS['frontal-hero'].fov,
       fogColor: '#090b10',
       fogNear: 38,
       fogFar: 96,

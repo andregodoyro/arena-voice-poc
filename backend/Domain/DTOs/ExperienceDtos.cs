@@ -27,6 +27,15 @@ public static class ExperienceCatalog
         "scene-only",
     };
 
+    public const string DefaultStandbyCameraPreset = "frontal-hero";
+
+    public static readonly IReadOnlyList<string> AllowedStandbyCameraPresets = new[]
+    {
+        "frontal-hero",
+        "platform-wide",
+        "station-angle",
+    };
+
     public static readonly IReadOnlyList<string> AllowedAfterEventBehaviors = new[]
     {
         "switch-to-standby",
@@ -50,6 +59,11 @@ public static class ExperienceCatalog
     public static bool IsValidStandbyPreset(string? preset) =>
         !string.IsNullOrWhiteSpace(preset) &&
         AllowedStandbyPresets.Contains(preset.Trim(), StringComparer.OrdinalIgnoreCase);
+
+    public static string NormalizeStandbyCameraPreset(string? preset) =>
+        AllowedStandbyCameraPresets.FirstOrDefault(p =>
+            string.Equals(p, preset?.Trim(), StringComparison.OrdinalIgnoreCase))
+        ?? DefaultStandbyCameraPreset;
 
     public static (string Headline, string Subtext) GetPresetDefaults(string? preset) =>
         preset?.Trim().ToLowerInvariant() switch
@@ -82,6 +96,7 @@ public class ExperiencePolicySettings
     public string AfterEventBehavior { get; set; } = "switch-to-standby";
     public string DefaultSessionExperienceId { get; set; } = ExperienceCatalog.LiveShow;
     public bool StandbyAudioEnabled { get; set; } = true;
+    public string StandbyCameraPreset { get; set; } = ExperienceCatalog.DefaultStandbyCameraPreset;
 
     // Estado runtime de coordenação híbrida e temporizador autoritativo
     public bool ManualOverrideActive { get; set; } = false;
@@ -116,6 +131,7 @@ public class ExperiencePolicyPatchDto
     public string? AfterEventBehavior { get; set; }
     public string? DefaultSessionExperienceId { get; set; }
     public bool? StandbyAudioEnabled { get; set; }
+    public string? StandbyCameraPreset { get; set; }
 }
 
 public record UpdateExperienceRequestDto(

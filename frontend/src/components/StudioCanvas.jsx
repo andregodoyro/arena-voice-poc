@@ -4,17 +4,22 @@ import { OrbitControls } from '@react-three/drei';
 import { EffectComposer, Bloom, ToneMapping } from '@react-three/postprocessing';
 import { ToneMappingMode } from 'postprocessing';
 import * as THREE from 'three';
-import { getExperienceDefinition } from '../experiences/experienceRegistry';
+import { getExperienceDefinition, getStandbyCameraPreset } from '../experiences/experienceRegistry';
 import {
   applyCameraFov,
   computeStageCameraConfig,
   isPerfTelemetryEnabled,
 } from './stage/crowdQualityUtils';
 
-function ResponsiveCameraController({ viewMode, experienceDef }) {
-  const { camera, size } = useThree();
+function ResponsiveCameraController({ viewMode, experienceDef, standbyCameraPreset }) {
+  const { camera, size, controls } = useThree();
   const aspect = size.height > 0 ? size.width / size.height : 16 / 9;
   const lastExperienceRef = useRef(null);
+  const lastStandbyPresetRef = useRef(null);
+  const desiredPosRef = useRef(new THREE.Vector3());
+  const desiredTargetRef = useRef(new THREE.Vector3());
+  const desiredFovRef = useRef(44);
+  const isTransitioningRef = useRef(false);
 
   useEffect(() => {
     const preset = experienceDef?.cameraPreset;
@@ -22,6 +27,8 @@ function ResponsiveCameraController({ viewMode, experienceDef }) {
     lastExperienceRef.current = experienceDef?.id;
 
     if (!preset || preset.supportsViewParam) {
+      isTransitioningRef.current = false;
+      lastStandbyPresetRef.current = null;
       const next = computeStageCameraConfig(viewMode, aspect);
       applyCameraFov(camera, next.fov);
       if (switchedExperience) {
@@ -30,11 +37,73 @@ function ResponsiveCameraController({ viewMode, experienceDef }) {
       return;
     }
 
-    applyCameraFov(camera, preset.fov);
-    if (switchedExperience) {
-      camera.position.set(...preset.position);
+    const resolved =
+      experienceDef?.id === 'standby-station'
+        ? getStandbyCameraPreset(standbyCameraPreset, aspect)
+        : preset;
+
+    desiredPosRef.current.set(...resolved.position);
+    desiredTargetRef.current.set(...resolved.target);
+    desiredFovRef.current = resolved.fov;
+
+    const presetChanged =
+      lastStandbyPresetRef.current !== null && lastStandbyPresetRef.current !== resolved.id;
+    lastStandbyPresetRef.current = resolved.id;
+
+    if (switchedExperience || !presetChanged) {
+      isTransitioningRef.current = false;
+      camera.position.copy(desiredPosRef.current);
+      if (controls?.target) {
+        controls.target.copy(desiredTargetRef.current);
+        controls.update();
+      } else {
+        camera.lookAt(desiredTargetRef.current);
+      }
+      applyCameraFov(camera, resolved.fov);
+      return;
     }
-  }, [camera, viewMode, aspect, experienceDef]);
+
+    isTransitioningRef.current = true;
+  }, [camera, controls, viewMode, aspect, experienceDef, standbyCameraPreset]);
+
+  useFrame((_, delta) => {
+    if (!isTransitioningRef.current) return;
+    const dt = Math.min(delta, 0.05);
+    const lambda = 4.5;
+
+    camera.position.x = THREE.MathUtils.damp(camera.position.x, desiredPosRef.current.x, lambda, dt);
+    camera.position.y = THREE.MathUtils.damp(camera.position.y, desiredPosRef.current.y, lambda, dt);
+    camera.position.z = THREE.MathUtils.damp(camera.position.z, desiredPosRef.current.z, lambda, dt);
+
+    if (controls?.target) {
+      controls.target.x = THREE.MathUtils.damp(controls.target.x, desiredTargetRef.current.x, lambda, dt);
+      controls.target.y = THREE.MathUtils.damp(controls.target.y, desiredTargetRef.current.y, lambda, dt);
+      controls.target.z = THREE.MathUtils.damp(controls.target.z, desiredTargetRef.current.z, lambda, dt);
+      controls.update();
+    } else {
+      camera.lookAt(desiredTargetRef.current);
+    }
+
+    if (Math.abs(camera.fov - desiredFovRef.current) > 0.05) {
+      camera.fov = THREE.MathUtils.damp(camera.fov, desiredFovRef.current, lambda, dt);
+      camera.updateProjectionMatrix();
+    } else if (camera.fov !== desiredFovRef.current) {
+      applyCameraFov(camera, desiredFovRef.current);
+    }
+
+    const posDone = camera.position.distanceToSquared(desiredPosRef.current) < 0.0004;
+    const targetDone = !controls?.target || controls.target.distanceToSquared(desiredTargetRef.current) < 0.0004;
+    const fovDone = Math.abs(camera.fov - desiredFovRef.current) <= 0.05;
+    if (posDone && targetDone && fovDone) {
+      camera.position.copy(desiredPosRef.current);
+      if (controls?.target) {
+        controls.target.copy(desiredTargetRef.current);
+        controls.update();
+      }
+      applyCameraFov(camera, desiredFovRef.current);
+      isTransitioningRef.current = false;
+    }
+  });
 
   return null;
 }
@@ -154,7 +223,13 @@ export function StudioCanvas({
     return computeStageCameraConfig(viewMode, aspect);
   }, []);
 
-  const initialPreset = preset?.supportsViewParam ? cameraConfig : preset;
+  const standbyCameraPreset = experienceState?.policy?.standbyCameraPreset;
+  const isStandbyLocked = Boolean(preset?.lockControls);
+  const initialStandbyPreset =
+    experienceDef.id === 'standby-station'
+      ? getStandbyCameraPreset(standbyCameraPreset, typeof window !== 'undefined' && window.innerHeight > 0 ? window.innerWidth / window.innerHeight : 16 / 9)
+      : null;
+  const initialPreset = preset?.supportsViewParam ? cameraConfig : (initialStandbyPreset || preset);
   const fogColor = preset?.fogColor || '#0a0807';
   const fogNear = preset?.fogNear ?? 32;
   const fogFar = preset?.fogFar ?? 95;
@@ -199,6 +274,7 @@ export function StudioCanvas({
         <ResponsiveCameraController
           viewMode={cameraConfig.viewMode}
           experienceDef={experienceDef}
+          standbyCameraPreset={standbyCameraPreset}
         />
 
         {showPerfHud && (
@@ -210,6 +286,8 @@ export function StudioCanvas({
           key={experienceDef.id}
           makeDefault
           enablePan={false}
+          enableRotate={!isStandbyLocked}
+          enableZoom={!isStandbyLocked}
           minPolarAngle={preset?.minPolarAngle ?? Math.PI / 4.8}
           maxPolarAngle={preset?.maxPolarAngle ?? Math.PI / 2.08}
           minDistance={preset?.minDistance ?? 8}
