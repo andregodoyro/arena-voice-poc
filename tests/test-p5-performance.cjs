@@ -95,11 +95,11 @@ async function run() {
     assert.strictEqual(utils.isPerfTelemetryEnabled('?perf=true'), true);
   });
 
-  check('P5.3-02: Setores complementares preservam arquibancada completa (6 setores) em reduced e low', () => {
+  check('P5.3-02: Nenhum setor complementar de fallback é montado nas posições removidas', () => {
     assert.deepStrictEqual([...utils.getFallbackComplementIds('full')], []);
     assert.deepStrictEqual([...utils.getFallbackComplementIds('balanced')], []);
-    assert.deepStrictEqual([...utils.getFallbackComplementIds('reduced')], ['L2', 'R2']);
-    assert.deepStrictEqual([...utils.getFallbackComplementIds('low')], ['L1', 'L3', 'R1', 'R3']);
+    assert.deepStrictEqual([...utils.getFallbackComplementIds('reduced')], []);
+    assert.deepStrictEqual([...utils.getFallbackComplementIds('low')], []);
     assert(fallbackSrc.includes('sectorIds = null'), 'CrowdBleachersFallback deve aceitar prop sectorIds');
   });
 
@@ -111,31 +111,28 @@ async function run() {
     assert.strictEqual(utils.getAnimationStrideForSector('back', false, 'full'), 3);
   });
 
-  check('P5.3-04: Máquina de estados adaptativa respeita cooldown, degrau progressivo e recuperação', () => {
+  check('P5.3-04: Máquina de estados adaptativa respeita cooldown, degrau full<->balanced e recuperação', () => {
     const tracker = utils.createAdaptiveTracker(0);
     // Antes do cooldown (8s), nenhuma transição ocorre
     assert.strictEqual(utils.evaluateAdaptiveStep('full', 0.04, 3000, tracker, 'full'), null);
 
-    // Após 8s com FPS baixo (<31fps), full -> balanced primeiro (não pula direto para 4/2 setores)
+    // Após 8s com FPS baixo (<31fps), full -> balanced
     const step1 = utils.evaluateAdaptiveStep('full', 0.036, 9000, tracker, 'full');
     assert.deepStrictEqual(step1, { nextMode: 'balanced', reason: 'downgrade' });
 
-    // Cooldown bloqueia degrau imediato seguinte
+    // Cooldown bloqueia degrau imediato seguinte e balanced é o limite inferior de GLB
     assert.strictEqual(utils.evaluateAdaptiveStep('balanced', 0.05, 11000, tracker, 'full'), null);
-
-    // Após cooldown, balanced -> reduced
-    const step2 = utils.evaluateAdaptiveStep('balanced', 0.045, 18000, tracker, 'full');
-    assert.deepStrictEqual(step2, { nextMode: 'reduced', reason: 'downgrade' });
+    assert.strictEqual(utils.evaluateAdaptiveStep('balanced', 0.045, 18000, tracker, 'full'), null);
 
     // Recuperação exige 3 janelas saudáveis consecutivas e respeita teto maxAllowedMode
-    assert.strictEqual(utils.evaluateAdaptiveStep('reduced', 0.016, 30000, tracker, 'full'), null);
-    assert.strictEqual(utils.evaluateAdaptiveStep('reduced', 0.016, 31000, tracker, 'full'), null);
-    const rec = utils.evaluateAdaptiveStep('reduced', 0.016, 32000, tracker, 'full');
-    assert.deepStrictEqual(rec, { nextMode: 'balanced', reason: 'recovery' });
+    assert.strictEqual(utils.evaluateAdaptiveStep('balanced', 0.016, 30000, tracker, 'full'), null);
+    assert.strictEqual(utils.evaluateAdaptiveStep('balanced', 0.016, 31000, tracker, 'full'), null);
+    const rec = utils.evaluateAdaptiveStep('balanced', 0.016, 32000, tracker, 'full');
+    assert.deepStrictEqual(rec, { nextMode: 'full', reason: 'recovery' });
 
-    // Se usuário forçou ?crowd=reduced, nunca recupera acima de reduced
+    // Se usuário forçou ?crowd=balanced, nunca recupera acima de balanced
     const lockedTracker = utils.createAdaptiveTracker(0);
-    assert.strictEqual(utils.evaluateAdaptiveStep('reduced', 0.015, 15000, lockedTracker, 'reduced'), null);
+    assert.strictEqual(utils.evaluateAdaptiveStep('balanced', 0.015, 15000, lockedTracker, 'balanced'), null);
   });
 
   // P5.4 — Camera & Visibility

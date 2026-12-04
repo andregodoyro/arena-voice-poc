@@ -84,26 +84,17 @@ function tickAudienceDirector(refObj, delta) {
 }
 
 /**
- * 6 setores em arco simétrico ao redor da arena (Fase 5E.1).
- * Coordenadas calculadas a partir do raio da arena (R=20.6m, centro Z=+0.2m),
- * orientando o vetor frontal (-Z) de cada setor para o centro do palco/cadeiras ([0, 0, -3.0]),
- * mantendo clearance >= 2.8m das escadas laterais, >= 1.7m entre setores e 0 obstrução do telão.
+ * 2 setores centrais em arco simétrico ao redor da arena (Etapa 1 — L2 esquerda, R2 direita).
+ * Orientados para o centro do palco/cadeiras ([0, 0, -3.0]), preservando simetria e leitura visual.
  */
 export const AUDIENCE_SECTORS = Object.freeze([
-  { id: 'L1', side: 'left',  tier: 'front', position: [-17.08, 0, 11.72],  rotation: [0, -0.859, 0], phaseOffset: 0.0 },
-  { id: 'L2', side: 'left',  tier: 'mid',   position: [-20.52, 0, 2.0],    rotation: [0, -1.332, 0], phaseOffset: 7.5 },
-  { id: 'L3', side: 'left',  tier: 'back',  position: [-18.82, 0, -8.18],  rotation: [0, -1.839, 0], phaseOffset: 15.0 },
-  { id: 'R1', side: 'right', tier: 'front', position: [17.08, 0, 11.72],   rotation: [0, 0.859, 0],  phaseOffset: 22.5 },
-  { id: 'R2', side: 'right', tier: 'mid',   position: [20.52, 0, 2.0],     rotation: [0, 1.332, 0],  phaseOffset: 30.0 },
-  { id: 'R3', side: 'right', tier: 'back',  position: [18.82, 0, -8.18],   rotation: [0, 1.839, 0],  phaseOffset: 37.5 },
+  { id: 'L2', side: 'left',  tier: 'mid', position: [-12.5, 0, 3.5], rotation: [0, -0.859, 0], phaseOffset: 7.5 },
+  { id: 'R2', side: 'right', tier: 'mid', position: [12.5, 0, 3.5],  rotation: [0, 0.859, 0],  phaseOffset: 30.0 },
 ]);
 
 export function getSectorsForQuality(mode = 'full') {
-  if (mode === 'low') {
-    return AUDIENCE_SECTORS.filter((s) => s.id === 'L2' || s.id === 'R2');
-  }
-  if (mode === 'reduced') {
-    return AUDIENCE_SECTORS.filter((s) => s.id !== 'L2' && s.id !== 'R2');
+  if (mode === 'off') {
+    return [];
   }
   return AUDIENCE_SECTORS;
 }

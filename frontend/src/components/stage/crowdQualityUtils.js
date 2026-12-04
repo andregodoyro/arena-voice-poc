@@ -6,8 +6,6 @@
 
 export const CROWD_QUALITY_TIERS = Object.freeze(['full', 'balanced', 'reduced', 'low', 'off']);
 
-const REDUCED_COMPLEMENT_IDS = Object.freeze(['L2', 'R2']);
-const LOW_COMPLEMENT_IDS = Object.freeze(['L1', 'L3', 'R1', 'R3']);
 const EMPTY_IDS = Object.freeze([]);
 
 export function parseCrowdQualityParam(search = '') {
@@ -26,12 +24,9 @@ export function isPerfTelemetryEnabled(search = '') {
 }
 
 /**
- * Setores complementares preenchidos pelo Fallback InstancedMesh para preservar
- * a densidade visual da arquibancada completa quando menos setores GLB são animados.
+ * Sem setores complementares: a arena opera exclusivamente com L2 e R2.
  */
-export function getFallbackComplementIds(mode = 'full') {
-  if (mode === 'reduced') return REDUCED_COMPLEMENT_IDS;
-  if (mode === 'low') return LOW_COMPLEMENT_IDS;
+export function getFallbackComplementIds() {
   return EMPTY_IDS;
 }
 
@@ -57,12 +52,10 @@ export function getAnimationStrideForSector(tier, isBoosted, effectiveMode) {
 
 const DOWNGRADE_THRESHOLDS_SEC = Object.freeze({
   full: { next: 'balanced', avgDeltaGt: 0.032 },
-  balanced: { next: 'reduced', avgDeltaGt: 0.042 },
-  reduced: { next: 'low', avgDeltaGt: 0.052 },
 });
 
 const UPGRADE_THRESHOLDS_SEC = Object.freeze({
-  low: { next: 'reduced', avgDeltaLt: 0.019 },
+  low: { next: 'balanced', avgDeltaLt: 0.019 },
   reduced: { next: 'balanced', avgDeltaLt: 0.019 },
   balanced: { next: 'full', avgDeltaLt: 0.018 },
 });

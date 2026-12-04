@@ -3,16 +3,12 @@ import { useFrame } from '@react-three/fiber';
 import * as THREE from 'three';
 
 const FALLBACK_SECTORS = [
-  { id: 'L1', position: [-17.08, 0, 11.72], rotation: [0, -0.859, 0] },
-  { id: 'L2', position: [-20.52, 0, 2.0],   rotation: [0, -1.332, 0] },
-  { id: 'L3', position: [-18.82, 0, -8.18], rotation: [0, -1.839, 0] },
-  { id: 'R1', position: [17.08, 0, 11.72],  rotation: [0, 0.859, 0] },
-  { id: 'R2', position: [20.52, 0, 2.0],    rotation: [0, 1.332, 0] },
-  { id: 'R3', position: [18.82, 0, -8.18],  rotation: [0, 1.839, 0] },
+  { id: 'L2', position: [-12.5, 0, 3.5], rotation: [0, -0.859, 0] },
+  { id: 'R2', position: [12.5, 0, 3.5],  rotation: [0, 0.859, 0] },
 ];
 
 /**
- * CrowdBleachersFallback — Arquibancada procedural ultra-leve em 6 setores (InstancedMesh).
+ * CrowdBleachersFallback — Arquibancada procedural ultra-leve em 2 setores (L2 e R2, InstancedMesh).
  * Utilizada automaticamente caso o GLB esteja desabilitado (?crowd=off) ou falhe em WebGL.
  */
 export function CrowdBleachersFallback({

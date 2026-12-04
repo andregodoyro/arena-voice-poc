@@ -89,14 +89,14 @@ async function main() {
     crowdSrc.includes("obj.name === 'Plane__0'") && crowdSrc.includes('obj.visible = false')
   );
   test(
-    'E10: CrowdBleachers3D suporta degradacao em 6 -> 4 -> 2 setores (low / off / auto-downgrade)',
-    crowdSrc.includes("setEffectiveMode('reduced')") &&
-      crowdSrc.includes("setEffectiveMode('low')") &&
+    'E10: CrowdBleachers3D suporta apenas os 2 setores laterais (L2, R2) e fallback em off',
+    crowdSrc.includes("effectiveMode === 'off'") &&
       crowdSrc.includes('<CrowdBleachersFallback') &&
-      ['L1', 'L2', 'L3', 'R1', 'R2', 'R3'].every((id) => crowdSrc.includes(`id: '${id}'`))
+      ['L2', 'R2'].every((id) => crowdSrc.includes(`id: '${id}'`)) &&
+      ['L1', 'L3', 'R1', 'R3'].every((id) => !crowdSrc.includes(`id: '${id}'`))
   );
 
-  // E10b: Simetria, orientacao para o palco (-Z -> centro [0, -3.0]) e offsets distintos entre os 6 setores
+  // E10b: Simetria, orientacao para o palco (-Z -> centro [0, -3.0]) e offsets distintos entre os 2 setores
   const sectorMatches = [...crowdSrc.matchAll(/\{\s*id:\s*'([LR]\d)'.*?position:\s*\[\s*([-\d.]+),\s*0,\s*([-\d.]+)\s*\],\s*rotation:\s*\[\s*0,\s*([-\d.]+),\s*0\s*\],\s*phaseOffset:\s*([\d.]+)/g)];
   const parsedSectors = sectorMatches.map((m) => ({
     id: m[1],
@@ -106,7 +106,7 @@ async function main() {
     phase: Number(m[5]),
   }));
   const allLookInward =
-    parsedSectors.length === 6 &&
+    parsedSectors.length === 2 &&
     parsedSectors.every((s) => {
       // Forward local = (0, 0, -1) -> world = (-sin(rotY), -cos(rotY))
       const fx = -Math.sin(s.rotY);
@@ -117,9 +117,9 @@ async function main() {
       const len = Math.hypot(dx, dz);
       return dot / len > 0.95; // voltado diretamente para o centro palco/cadeiras
     });
-  const distinctPhases = new Set(parsedSectors.map((s) => s.phase)).size === 6;
+  const distinctPhases = new Set(parsedSectors.map((s) => s.phase)).size === 2;
   test(
-    'E10b: Todos os 6 setores (L1-L3, R1-R3) estao orientados para o centro e com offsets distintos',
+    'E10b: Os 2 setores (L2, R2) estao orientados para o centro e com offsets distintos',
     allLookInward && distinctPhases,
     `setores=${parsedSectors.length}, fasesDistintas=${distinctPhases}`
   );
