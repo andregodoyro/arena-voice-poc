@@ -134,6 +134,60 @@ public class ExperiencePolicyPatchDto
     public string? StandbyCameraPreset { get; set; }
 }
 
+public class StandbyCameraPoseDto
+{
+    public string Mode { get; set; } = "preset";
+    public string? PresetId { get; set; }
+    public double Azimuth { get; set; }
+    public double Polar { get; set; } = 1.46;
+    public double Distance { get; set; } = 22.8;
+    public double[]? Target { get; set; }
+    public double Fov { get; set; } = 46;
+    public long Seq { get; set; }
+    public long UpdatedAtMs { get; set; }
+}
+
+public static class StandbyCameraBounds
+{
+    public const double MinAzimuth = -0.18;
+    public const double MaxAzimuth = 0.18;
+    public const double MinPolar = 1.47;
+    public const double MaxPolar = 1.54;
+    public const double MinDistance = 18.5;
+    public const double MaxDistance = 29.0;
+    public const double MinFov = 38.0;
+    public const double MaxFov = 62.0;
+
+    public static StandbyCameraPoseDto Clamp(StandbyCameraPoseDto? input)
+    {
+        var src = input ?? new StandbyCameraPoseDto();
+        var mode = string.Equals(src.Mode?.Trim(), "custom", StringComparison.OrdinalIgnoreCase)
+            ? "custom"
+            : "preset";
+        var target = (src.Target is { Length: 3 })
+            ? new[]
+            {
+                Math.Clamp(src.Target[0], -2.0, 2.0),
+                Math.Clamp(src.Target[1], 0.8, 2.2),
+                Math.Clamp(src.Target[2], -6.0, 1.0),
+            }
+            : new[] { -0.2, 1.25, -4.0 };
+
+        return new StandbyCameraPoseDto
+        {
+            Mode = mode,
+            PresetId = mode == "preset" ? ExperienceCatalog.NormalizeStandbyCameraPreset(src.PresetId) : null,
+            Azimuth = Math.Clamp(double.IsFinite(src.Azimuth) ? src.Azimuth : 0.0, MinAzimuth, MaxAzimuth),
+            Polar = Math.Clamp(double.IsFinite(src.Polar) ? src.Polar : 1.46, MinPolar, MaxPolar),
+            Distance = Math.Clamp(double.IsFinite(src.Distance) ? src.Distance : 22.8, MinDistance, MaxDistance),
+            Target = target,
+            Fov = Math.Clamp(double.IsFinite(src.Fov) ? src.Fov : 46.0, MinFov, MaxFov),
+            Seq = src.Seq,
+            UpdatedAtMs = src.UpdatedAtMs,
+        };
+    }
+}
+
 public record UpdateExperienceRequestDto(
     string? ActiveExperienceId = null,
     string? ControlMode = null,

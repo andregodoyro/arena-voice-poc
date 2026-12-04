@@ -5,20 +5,22 @@ import { EffectComposer, Bloom, ToneMapping } from '@react-three/postprocessing'
 import { ToneMappingMode } from 'postprocessing';
 import * as THREE from 'three';
 import { getExperienceDefinition, getStandbyCameraPreset } from '../experiences/experienceRegistry';
+import { orbitToCartesian } from './stage/standby/standbyUtils';
 import {
   applyCameraFov,
   computeStageCameraConfig,
   isPerfTelemetryEnabled,
 } from './stage/crowdQualityUtils';
 
-function ResponsiveCameraController({ viewMode, experienceDef, standbyCameraPreset }) {
+function ResponsiveCameraController({ viewMode, experienceDef, standbyCameraPreset, standbyCameraPose }) {
   const { camera, size, controls } = useThree();
   const aspect = size.height > 0 ? size.width / size.height : 16 / 9;
   const lastExperienceRef = useRef(null);
-  const lastStandbyPresetRef = useRef(null);
+  const lastStandbyKeyRef = useRef(null);
   const desiredPosRef = useRef(new THREE.Vector3());
   const desiredTargetRef = useRef(new THREE.Vector3());
-  const desiredFovRef = useRef(44);
+  const desiredFovRef = useRef(46);
+  const dampLambdaRef = useRef(4.5);
   const isTransitioningRef = useRef(false);
 
   useEffect(() => {
@@ -28,7 +30,7 @@ function ResponsiveCameraController({ viewMode, experienceDef, standbyCameraPres
 
     if (!preset || preset.supportsViewParam) {
       isTransitioningRef.current = false;
-      lastStandbyPresetRef.current = null;
+      lastStandbyKeyRef.current = null;
       const next = computeStageCameraConfig(viewMode, aspect);
       applyCameraFov(camera, next.fov);
       if (switchedExperience) {
@@ -37,20 +39,35 @@ function ResponsiveCameraController({ viewMode, experienceDef, standbyCameraPres
       return;
     }
 
-    const resolved =
-      experienceDef?.id === 'standby-station'
-        ? getStandbyCameraPreset(standbyCameraPreset, aspect)
-        : preset;
+    const isCustomOrbit =
+      experienceDef?.id === 'standby-station' && standbyCameraPose?.mode === 'custom';
+
+    let resolved = preset;
+    if (experienceDef?.id === 'standby-station') {
+      if (isCustomOrbit) {
+        const base = orbitToCartesian(standbyCameraPose);
+        const narrowDelta = Math.max(0, 1.55 - Math.max(0.75, aspect));
+        resolved = {
+          id: `custom:${standbyCameraPose.seq || 0}`,
+          position: base.position,
+          target: base.target,
+          fov: Math.min(66, +(base.fov + narrowDelta * 12).toFixed(2)),
+        };
+      } else {
+        resolved = getStandbyCameraPreset(standbyCameraPreset, aspect);
+      }
+    }
 
     desiredPosRef.current.set(...resolved.position);
     desiredTargetRef.current.set(...resolved.target);
     desiredFovRef.current = resolved.fov;
+    dampLambdaRef.current = isCustomOrbit ? 8.5 : 4.5;
 
-    const presetChanged =
-      lastStandbyPresetRef.current !== null && lastStandbyPresetRef.current !== resolved.id;
-    lastStandbyPresetRef.current = resolved.id;
+    const poseChanged =
+      lastStandbyKeyRef.current !== null && lastStandbyKeyRef.current !== resolved.id;
+    lastStandbyKeyRef.current = resolved.id;
 
-    if (switchedExperience || !presetChanged) {
+    if (switchedExperience || !poseChanged) {
       isTransitioningRef.current = false;
       camera.position.copy(desiredPosRef.current);
       if (controls?.target) {
@@ -64,12 +81,12 @@ function ResponsiveCameraController({ viewMode, experienceDef, standbyCameraPres
     }
 
     isTransitioningRef.current = true;
-  }, [camera, controls, viewMode, aspect, experienceDef, standbyCameraPreset]);
+  }, [camera, controls, viewMode, aspect, experienceDef, standbyCameraPreset, standbyCameraPose]);
 
   useFrame((_, delta) => {
     if (!isTransitioningRef.current) return;
     const dt = Math.min(delta, 0.05);
-    const lambda = 4.5;
+    const lambda = dampLambdaRef.current;
 
     camera.position.x = THREE.MathUtils.damp(camera.position.x, desiredPosRef.current.x, lambda, dt);
     camera.position.y = THREE.MathUtils.damp(camera.position.y, desiredPosRef.current.y, lambda, dt);
@@ -199,6 +216,7 @@ export function StudioCanvas({
   currentEvent = null,
   experienceId = 'live-show',
   experienceState = null,
+  standbyCameraPose = null,
 }) {
   const experienceDef = getExperienceDefinition(experienceId);
   const SceneComponent = experienceDef.sceneComponent;
@@ -275,6 +293,7 @@ export function StudioCanvas({
           viewMode={cameraConfig.viewMode}
           experienceDef={experienceDef}
           standbyCameraPreset={standbyCameraPreset}
+          standbyCameraPose={standbyCameraPose}
         />
 
         {showPerfHud && (

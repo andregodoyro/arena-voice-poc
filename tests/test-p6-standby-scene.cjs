@@ -88,6 +88,17 @@ async function run() {
     assert(hudSrc.includes('Arena em Stand-by'), 'Deve preservar indicador Arena em Stand-by');
   });
 
+  test('P6.3-05: Limites orbitais da câmera Stand-by respeitam bounds e impedem invasão do trem', () => {
+    const clamped = standbyUtils.clampStandbyOrbit({ azimuth: 9, polar: 0.1, distance: 2, fov: 120 });
+    assert.strictEqual(clamped.azimuth, standbyUtils.STANDBY_CAMERA_ORBIT_BOUNDS.maxAzimuth);
+    assert.strictEqual(clamped.polar, standbyUtils.STANDBY_CAMERA_ORBIT_BOUNDS.minPolar);
+    assert.strictEqual(clamped.distance, standbyUtils.STANDBY_CAMERA_ORBIT_BOUNDS.minDistance);
+    assert.strictEqual(clamped.fov, standbyUtils.STANDBY_CAMERA_ORBIT_BOUNDS.maxFov);
+
+    const cart = standbyUtils.orbitToCartesian({ azimuth: 0, polar: 1.46, distance: 18.5, target: [0, 1.25, -4.0] });
+    assert(cart.position[2] >= 14.0, 'Câmera deve permanecer fora da área do trem');
+  });
+
   console.log(`\n[test-p6-standby-scene] PASS: ${passed} | FAIL: ${failed} | TOTAL: ${passed + failed}\n`);
   process.exit(failed > 0 ? 1 : 0);
 }

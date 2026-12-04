@@ -46,6 +46,8 @@ export function OperatorProvider({ children }) {
   const [eventsList, setEventsList] = useState([]);
   const [pitchState, setPitchState] = useState(null);
   const [experienceState, setExperienceState] = useState(null);
+  const [standbyCameraPose, setStandbyCameraPose] = useState(null);
+  const [standbyCameraAck, setStandbyCameraAck] = useState({ status: 'idle', seq: 0, at: null, error: null });
   const [rounds, setRounds] = useState([]);
   const [judges, setJudges] = useState([]);
   const [jury, setJury] = useState([]);
@@ -70,6 +72,12 @@ export function OperatorProvider({ children }) {
   // ── Ações de Cadeiras (Fase 1 / Realtime) ─────────────────────────────────
   const turnedChairsRef = React.useRef(new Set());
   const lastExperienceIdRef = React.useRef(null);
+  const lastCameraPresetRef = React.useRef(null);
+  const cameraSeqRef = React.useRef(0);
+  const lastAppliedCameraSeqRef = React.useRef(0);
+  const pendingCameraPoseRef = React.useRef(null);
+  const cameraThrottleTimerRef = React.useRef(null);
+  const lastCameraSentAtRef = React.useRef(0);
 
   const turnChair = useCallback((chairId, source = 'SIGNALR') => {
     if (turnedChairsRef.current.has(chairId)) return;
@@ -447,8 +455,14 @@ export function OperatorProvider({ children }) {
     const nextExp = payload?.experience;
     if (!nextExp) return;
     const prevId = lastExperienceIdRef.current;
+    const prevPreset = lastCameraPresetRef.current;
+    const nextPreset = nextExp.policy?.standbyCameraPreset || null;
     lastExperienceIdRef.current = nextExp.activeExperienceId;
+    lastCameraPresetRef.current = nextPreset;
     setExperienceState(nextExp);
+    if (prevId !== nextExp.activeExperienceId || (nextPreset && prevPreset !== nextPreset)) {
+      setStandbyCameraPose(null);
+    }
 
     experienceEventBus.emit(
       EXPERIENCE_EVENTS.EXPERIENCE_CHANGED,
@@ -471,6 +485,15 @@ export function OperatorProvider({ children }) {
     }
   }, [addRealtimeActivity]);
 
+  const handleStandbyCameraUpdated = useCallback((pose) => {
+    if (!pose) return;
+    const seq = Number(pose.seq || 0);
+    if (seq > 0 && seq < lastAppliedCameraSeqRef.current) return;
+    if (seq > 0) lastAppliedCameraSeqRef.current = seq;
+    setStandbyCameraPose(pose);
+    setStandbyCameraAck({ status: 'applied', seq, at: Date.now(), error: null });
+  }, []);
+
   // ── Reconexão e Resync Hardening (Milestone 2C.5.5) ──────────────────────
   const handleReconnected = useCallback(async () => {
     console.log('[OperatorContext] Reconexão detectada. Executando resync autoritativo completo...');
@@ -486,7 +509,7 @@ export function OperatorProvider({ children }) {
   }, [fetchOperationalData]);
 
   // ── Instância Única de SignalR (Milestone 2C.5.1: Foundation / 3A / 3B / 3D / 3E) ─
-  const { connectionStatus, connectionError, backendUrl } = useSignalR({
+  const { connectionStatus, connectionError, backendUrl, sendStandbyCameraPose: invokeStandbyCameraPose } = useSignalR({
     onChairTurned: (chairId, source) => turnChair(chairId, source),
     onChairsReset: resetAllChairs,
     onCurrentProjectChanged: handleCurrentProjectChanged,
@@ -498,6 +521,7 @@ export function OperatorProvider({ children }) {
     onEventJuryUpdated: handleEventJuryUpdated,
     onAudioConfigUpdated: (payload) => experienceEventBus.emit(EXPERIENCE_EVENTS.AUDIO_CONFIG_UPDATED, payload || {}, { source: 'SIGNALR' }),
     onExperienceChanged: handleExperienceChanged,
+    onStandbyCameraUpdated: handleStandbyCameraUpdated,
     onReconnected: handleReconnected,
     initialBackendUrl: getBackendUrl(),
   });
@@ -534,7 +558,11 @@ export function OperatorProvider({ children }) {
     const nextExp = result?.experience || result;
     if (nextExp?.activeExperienceId) {
       lastExperienceIdRef.current = nextExp.activeExperienceId;
+      lastCameraPresetRef.current = nextExp.policy?.standbyCameraPreset || null;
       setExperienceState(nextExp);
+      if (payload?.policy?.standbyCameraPreset) {
+        setStandbyCameraPose(null);
+      }
       experienceEventBus.emit(
         EXPERIENCE_EVENTS.EXPERIENCE_CHANGED,
         { experience: nextExp, reason: result?.reason || payload?.action || 'operator-update' },
@@ -543,6 +571,64 @@ export function OperatorProvider({ children }) {
     }
     return result;
   }, []);
+
+  // ── Controle Remoto da Câmera Stand-by (throttling + coalescência 55ms) ────
+  const flushStandbyCameraPose = useCallback(async (pose) => {
+    setStandbyCameraAck((prev) => ({ ...prev, status: 'sending', error: null }));
+    const res = await invokeStandbyCameraPose(pose);
+    if (!res?.ok) {
+      setStandbyCameraAck((prev) => ({
+        ...prev,
+        status: 'error',
+        error: res?.error || 'Falha de conexão SignalR',
+      }));
+    }
+    return res;
+  }, [invokeStandbyCameraPose]);
+
+  const sendStandbyCameraPose = useCallback((partialPose, { immediate = false } = {}) => {
+    const seq = (cameraSeqRef.current += 1);
+    const pose = {
+      mode: partialPose?.mode || 'custom',
+      presetId: partialPose?.presetId || null,
+      azimuth: Number(partialPose?.azimuth ?? 0),
+      polar: Number(partialPose?.polar ?? 1.46),
+      distance: Number(partialPose?.distance ?? 22.8),
+      target: Array.isArray(partialPose?.target) ? partialPose.target : [-0.2, 1.25, -4.0],
+      fov: Number(partialPose?.fov ?? 46),
+      seq,
+      updatedAtMs: Date.now(),
+    };
+    setStandbyCameraPose(pose);
+    pendingCameraPoseRef.current = pose;
+
+    const now = Date.now();
+    const elapsed = now - lastCameraSentAtRef.current;
+    const THROTTLE_MS = 55;
+
+    if (immediate || elapsed >= THROTTLE_MS) {
+      if (cameraThrottleTimerRef.current) {
+        clearTimeout(cameraThrottleTimerRef.current);
+        cameraThrottleTimerRef.current = null;
+      }
+      lastCameraSentAtRef.current = now;
+      pendingCameraPoseRef.current = null;
+      return flushStandbyCameraPose(pose);
+    }
+
+    if (!cameraThrottleTimerRef.current) {
+      cameraThrottleTimerRef.current = setTimeout(() => {
+        cameraThrottleTimerRef.current = null;
+        const latest = pendingCameraPoseRef.current;
+        pendingCameraPoseRef.current = null;
+        if (latest) {
+          lastCameraSentAtRef.current = Date.now();
+          flushStandbyCameraPose(latest);
+        }
+      }, THROTTLE_MS - elapsed);
+    }
+    return Promise.resolve({ ok: true, coalesced: true });
+  }, [flushStandbyCameraPose]);
 
   // ── Despacho Autoritativo de Reset de Arena ──────────────────────────────
   const requestResetArena = useCallback(async () => {
@@ -582,6 +668,9 @@ export function OperatorProvider({ children }) {
     // Experiência do Stage (Fase P6)
     experienceState,
     updateExperience,
+    standbyCameraPose,
+    standbyCameraAck,
+    sendStandbyCameraPose,
 
     // Histórico de Rodadas (Milestone 3D)
     rounds,

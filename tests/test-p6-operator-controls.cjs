@@ -21,8 +21,10 @@ function run() {
 
   const signalrSrc = read('frontend/src/services/useSignalR.js');
   assert(signalrSrc.includes("connection.on('ExperienceChanged'"), 'useSignalR must subscribe to ExperienceChanged');
+  assert(signalrSrc.includes("connection.on('StandbyCameraUpdated'"), 'useSignalR must subscribe to StandbyCameraUpdated');
+  assert(signalrSrc.includes('sendStandbyCameraPose'), 'useSignalR must expose sendStandbyCameraPose');
   assert(signalrSrc.includes('onExperienceChanged'), 'useSignalR must expose onExperienceChanged callback');
-  console.log('[2/5] PASS: SignalR hook & experienceEventBus wire ExperienceChanged.');
+  console.log('[2/5] PASS: SignalR hook & experienceEventBus wire ExperienceChanged and StandbyCameraUpdated.');
 
   const ctxSrc = read('frontend/src/contexts/OperatorContext.jsx');
   assert(ctxSrc.includes('stateData?.experience'), 'OperatorContext must hydrate experience from GET /api/state snapshot');
@@ -34,8 +36,12 @@ function run() {
   for (const mode of ["id: 'manual'", "id: 'automatic'", "id: 'hybrid'"]) {
     assert(controlSrc.includes(mode), `ExperienceModeControl missing mode ${mode}`);
   }
-  for (const camKey of ['standbyCameraPreset', 'standby-camera-']) {
+  for (const camKey of ['StandbyCameraRemoteControl', 'standbyCameraPreset']) {
     assert(controlSrc.includes(camKey), `ExperienceModeControl missing standby camera control ${camKey}`);
+  }
+  const remoteSrc = read('frontend/src/components/operator/StandbyCameraRemoteControl.jsx');
+  for (const testId of ['standby-camera-orbit-pad', 'standby-camera-left', 'standby-camera-right', 'standby-camera-up', 'standby-camera-down', 'standby-camera-zoom-in', 'standby-camera-zoom-out', 'standby-camera-reset']) {
+    assert(remoteSrc.includes(testId), `StandbyCameraRemoteControl missing ${testId}`);
   }
   const registrySrc = read('frontend/src/experiences/experienceRegistry.js');
   for (const camPreset of ["'frontal-hero'", "'platform-wide'", "'station-angle'"]) {

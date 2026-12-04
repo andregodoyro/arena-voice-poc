@@ -9,8 +9,15 @@ import {
   TRAVEL_DISTANCE_Z,
   computeTrainKinematics,
 } from './standbyUtils';
+import {
+  applyCptmStationMaterials,
+  createBallastTexture,
+  createConcreteTexture,
+  createCptmSignTexture,
+  probePlatformSurfaceY,
+} from './cptmStationVisuals';
 
-function tuneMaterialForStandby(mat, isTrain = false) {
+function tuneTrainMaterial(mat) {
   if (!mat) return mat;
   if (mat.name === 'light_whit') {
     mat.emissive = new THREE.Color('#fff4d6');
@@ -18,48 +25,59 @@ function tuneMaterialForStandby(mat, isTrain = false) {
   } else if (mat.name === 'red_light') {
     mat.emissive = new THREE.Color('#dc2626');
     mat.emissiveIntensity = 1.25;
-  } else if (!isTrain) {
-    if (mat.name === 'lambert3') {
-      mat.roughness = 0.35;
-      mat.metalness = 0.6;
-    } else {
-      mat.roughness = 0.72;
-      mat.metalness = 0.12;
-    }
   }
   mat.needsUpdate = true;
   return mat;
 }
 
 /**
- * StandbyStationScene — Cena 3D contemplativa de Standby com Estação + CPTM Série 9000 (2 carros).
+ * StandbyStationScene — Cena 3D contemplativa de Stand-by com Estação CPTM + Série 9000 (2 carros).
  *
  * - Usa MeshoptDecoder offline (useDraco=false, useMeshopt=true);
+ * - Identidade visual metropolitana inspirada na CPTM (concreto aparente, piso cinza, faixa tátil amarela,
+ *   luminárias lineares brancas e placas suspensas offline via CanvasTexture);
  * - Compartilha geometrias e materiais entre os 2 carros acoplados;
- * - Loop cinemático sem alocações em useFrame;
- * - Descarte explícito ao desmontar.
+ * - Loop cinemático sem alocações em useFrame e descarte explícito ao desmontar.
  */
 export function StandbyStationScene({ branding = {} }) {
   const stationGltf = useGLTF(STATION_GLB_PATH, false, true);
   const trainGltf = useGLTF(CPTM_TRAIN_GLB_PATH, false, true);
 
   const trainGroupRef = useRef(null);
-  const elapsedRef = useRef(2.0); // Inicia com o trem já adentrando a estação
+  const elapsedRef = useRef(2.0);
 
   const primaryColor = branding?.primaryColor || '#d90429';
 
-  const stationScene = useMemo(() => {
-    const cloned = stationGltf.scene.clone(true);
-    cloned.traverse((obj) => {
-      if (obj.isMesh) {
-        obj.castShadow = false;
-        obj.receiveShadow = true;
-        if (obj.material) {
-          tuneMaterialForStandby(obj.material, false);
-        }
-      }
+  const stationVisuals = useMemo(() => {
+    const concrete = createConcreteTexture({
+      baseHex: '#8a8277',
+      speckleHex: '#6c655c',
+      highlightHex: '#a1988c',
+      repeatX: 8,
+      repeatY: 8,
     });
-    return cloned;
+    const platform = createConcreteTexture({
+      baseHex: '#969ca3',
+      speckleHex: '#777d85',
+      highlightHex: '#aeb4bc',
+      repeatX: 12,
+      repeatY: 16,
+    });
+    const ballast = createBallastTexture();
+    const signTex = createCptmSignTexture('Via 2  •  Arena Voice', 'Plataforma Central');
+
+    const cloned = stationGltf.scene.clone(true);
+    const clonedMats = applyCptmStationMaterials(cloned, { concrete, platform });
+    const platformY = probePlatformSurfaceY(cloned, -2.4, 0);
+
+    return {
+      scene: cloned,
+      platformY,
+      clonedMats,
+      textures: [concrete, platform, ballast, signTex].filter(Boolean),
+      ballast,
+      signTex,
+    };
   }, [stationGltf.scene]);
 
   const trainConsist = useMemo(() => {
@@ -76,7 +94,7 @@ export function StandbyStationScene({ branding = {} }) {
           if (obj.material) {
             let tuned = sharedMats.get(obj.material);
             if (!tuned) {
-              tuned = tuneMaterialForStandby(obj.material.clone(), true);
+              tuned = tuneTrainMaterial(obj.material.clone());
               sharedMats.set(obj.material, tuned);
             }
             obj.material = tuned;
@@ -88,7 +106,6 @@ export function StandbyStationScene({ branding = {} }) {
 
     const group = new THREE.Group();
     group.name = 'CPTM_2Car_Consist';
-    // Carro líder (cabine voltada para -Z, sanfona em Z=0) + Carro traseiro invertido (sanfona unida em Z=0)
     group.add(prepareCar(trainGltf.scene, -SINGLE_CAR_HALF_OFFSET_Z, 0));
     group.add(prepareCar(trainGltf.scene, SINGLE_CAR_HALF_OFFSET_Z, Math.PI));
 
@@ -101,8 +118,14 @@ export function StandbyStationScene({ branding = {} }) {
         mat.dispose?.();
       }
       trainConsist.sharedMats.clear();
+      for (const mat of stationVisuals.clonedMats) {
+        mat.dispose?.();
+      }
+      for (const tex of stationVisuals.textures) {
+        tex.dispose?.();
+      }
     };
-  }, [trainConsist]);
+  }, [trainConsist, stationVisuals]);
 
   useFrame((_, delta) => {
     const dt = Math.min(delta, 0.05);
@@ -115,15 +138,17 @@ export function StandbyStationScene({ branding = {} }) {
     }
   });
 
+  const tactileY = stationVisuals.platformY + 0.008;
+
   return (
     <group name="P6_StandbyStationScene">
-      {/* Iluminação arquitetural da estação (mantendo apenas 1 directionalLight com castShadow) */}
-      <hemisphereLight skyColor="#3b4d6b" groundColor="#161210" intensity={0.95} />
+      {/* Iluminação industrial metropolitana equilibrada (sem aparência futurista escura) */}
+      <hemisphereLight skyColor="#d4d8de" groundColor="#3d3a36" intensity={1.15} />
 
       <directionalLight
-        position={[18, 22, 16]}
-        intensity={2.1}
-        color="#fff4e6"
+        position={[14, 22, 18]}
+        intensity={1.9}
+        color="#fff8ee"
         castShadow
         shadow-mapSize={[1024, 1024]}
         shadow-bias={-0.0004}
@@ -136,19 +161,56 @@ export function StandbyStationScene({ branding = {} }) {
         shadow-camera-bottom={-20}
       />
 
-      {/* Luminárias quentes ao longo da plataforma central */}
-      <pointLight position={[0, 7.2, -16]} intensity={14} distance={28} color="#ffd9a8" decay={1.6} />
-      <pointLight position={[0, 7.2, 0]} intensity={16} distance={30} color="#ffe4c4" decay={1.6} />
-      <pointLight position={[0, 7.2, 16]} intensity={14} distance={28} color="#ffd9a8" decay={1.6} />
-      <pointLight position={[-6, 4.5, 4]} intensity={6} distance={22} color={primaryColor} decay={1.8} />
+      {/* Pontos de luz funcional ao longo das luminárias lineares */}
+      <pointLight position={[0, 4.1, -14]} intensity={14} distance={26} color="#f8fafc" decay={1.5} />
+      <pointLight position={[0, 4.1, 0]} intensity={16} distance={28} color="#ffffff" decay={1.5} />
+      <pointLight position={[0, 4.1, 14]} intensity={14} distance={26} color="#f8fafc" decay={1.5} />
+      <pointLight position={[-4.5, 3.6, 4]} intensity={4} distance={18} color={primaryColor} decay={1.8} />
 
-      {/* Estação ferroviária escalada pela bitola e centralizada na Via 2 */}
-      <primitive object={stationScene} />
+      {/* Estação ferroviária CPTM (materiais concreto/cinza urbano) */}
+      <primitive object={stationVisuals.scene} />
 
-      {/* Extensão discreta de lastro/trilhos além das pontas da estação para loop contínuo */}
+      {/* Faixas táteis amarelas ao longo das bordas internas das duas plataformas */}
+      <mesh position={[-1.85, tactileY, 0]} receiveShadow>
+        <boxGeometry args={[0.32, 0.014, 48]} />
+        <meshStandardMaterial color="#eab308" roughness={0.78} metalness={0.04} />
+      </mesh>
+      <mesh position={[1.85, tactileY, 0]} receiveShadow>
+        <boxGeometry args={[0.32, 0.014, 48]} />
+        <meshStandardMaterial color="#eab308" roughness={0.78} metalness={0.04} />
+      </mesh>
+
+      {/* Luminárias lineares brancas industriais sob a cobertura */}
+      {[-3.4, 3.4].map((lx) => (
+        <mesh key={`linear-light-${lx}`} position={[lx, 4.18, 0]}>
+          <boxGeometry args={[0.14, 0.06, 44]} />
+          <meshBasicMaterial color="#f1f5f9" />
+        </mesh>
+      ))}
+
+      {/* Placas suspensas inspiradas na comunicação visual da CPTM */}
+      {stationVisuals.signTex && (
+        <>
+          <mesh position={[-3.3, 3.55, 5.5]} rotation={[0, 0.25, 0]}>
+            <boxGeometry args={[2.2, 0.55, 0.06]} />
+            <meshStandardMaterial map={stationVisuals.signTex} roughness={0.45} metalness={0.1} />
+          </mesh>
+          <mesh position={[3.3, 3.55, -5.5]} rotation={[0, -0.25, 0]}>
+            <boxGeometry args={[2.2, 0.55, 0.06]} />
+            <meshStandardMaterial map={stationVisuals.signTex} roughness={0.45} metalness={0.1} />
+          </mesh>
+        </>
+      )}
+
+      {/* Lastro de brita ferroviária e extensão dos trilhos */}
       <mesh position={[0, -0.06, 0]} rotation={[-Math.PI / 2, 0, 0]} receiveShadow>
         <planeGeometry args={[90, 220]} />
-        <meshStandardMaterial color="#0b0c10" roughness={0.95} metalness={0.05} />
+        <meshStandardMaterial
+          map={stationVisuals.ballast}
+          color="#6b7280"
+          roughness={0.95}
+          metalness={0.04}
+        />
       </mesh>
       <mesh position={[-0.66, 0.005, 0]} receiveShadow>
         <boxGeometry args={[0.08, 0.03, 190]} />
@@ -159,7 +221,7 @@ export function StandbyStationScene({ branding = {} }) {
         <meshStandardMaterial color="#525866" roughness={0.35} metalness={0.75} />
       </mesh>
 
-      {/* Composição CPTM Série 9000 (2 carros acoplados) em movimento contínuo */}
+      {/* Composição CPTM Série 9000 (2 carros acoplados) */}
       <group ref={trainGroupRef} position={[0, 0, -TRAVEL_DISTANCE_Z]}>
         <primitive object={trainConsist.group} />
       </group>

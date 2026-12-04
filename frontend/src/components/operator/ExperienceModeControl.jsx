@@ -10,21 +10,16 @@ import {
   Coffee,
   Sparkles,
   Volume2,
-  Camera,
 } from 'lucide-react';
 import { useOperatorContext } from '../../contexts/OperatorContext';
-import {
-  DEFAULT_STANDBY_CAMERA_PRESET,
-  STANDBY_CAMERA_PRESETS,
-} from '../../experiences/experienceRegistry';
+import { DEFAULT_STANDBY_CAMERA_PRESET } from '../../experiences/experienceRegistry';
+import { StandbyCameraRemoteControl } from './StandbyCameraRemoteControl';
 
 const CONTROL_MODES = [
   { id: 'manual', label: 'Manual', hint: 'Operador decide todas as trocas' },
   { id: 'automatic', label: 'Automático', hint: 'Regras do ciclo de evento' },
   { id: 'hybrid', label: 'Híbrido', hint: 'Automático com override manual' },
 ];
-
-const STANDBY_CAMERA_OPTIONS = Object.values(STANDBY_CAMERA_PRESETS);
 
 const TRIGGER_OPTIONS = [
   {
@@ -133,43 +128,12 @@ function ExperiencePolicyForm({ experienceState, isSubmitting, onApplyConfig }) 
 
   return (
     <form onSubmit={handleSave} className="space-y-4 pt-3 border-t border-white/10">
-      {/* Câmera Configurável do Stand-by */}
-      <div className="space-y-2.5">
-        <div className="flex items-center justify-between gap-2">
-          <span className="text-[11px] font-semibold uppercase tracking-wider text-gray-400 flex items-center gap-1.5">
-            <Camera className="w-3.5 h-3.5 text-sky-400" />
-            Enquadramento da Câmera (Stand-by)
-          </span>
-          {dirty && (
-            <span className="text-[10px] font-semibold text-amber-300 bg-amber-950/50 border border-amber-500/30 px-2 py-0.5 rounded-full">
-              Alterações pendentes
-            </span>
-          )}
-        </div>
-
-        <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
-          {STANDBY_CAMERA_OPTIONS.map((cam) => {
-            const selected = draft.standbyCameraPreset === cam.id;
-            return (
-              <button
-                key={cam.id}
-                type="button"
-                disabled={isSubmitting}
-                data-testid={`standby-camera-${cam.id}`}
-                onClick={() => handleSelectCameraPreset(cam.id)}
-                className={`p-2.5 rounded-xl text-left border transition-colors cursor-pointer ${
-                  selected
-                    ? 'bg-sky-500/20 border-sky-400/50 text-sky-100'
-                    : 'bg-white/5 border-white/10 text-gray-300 hover:bg-white/10 hover:text-white'
-                }`}
-              >
-                <span className="text-xs font-semibold block">{cam.label}</span>
-                <span className="text-[10px] text-gray-400 block mt-0.5 leading-snug">{cam.description}</span>
-              </button>
-            );
-          })}
-        </div>
-      </div>
+      {/* Câmera Configurável e Controle Remoto do Stand-by */}
+      <StandbyCameraRemoteControl
+        selectedPresetId={draft.standbyCameraPreset}
+        isSubmitting={isSubmitting}
+        onSelectPreset={handleSelectCameraPreset}
+      />
 
       {/* Regras Personalizáveis de Automação */}
       <details className="group rounded-xl bg-slate-950/40 border border-white/10 p-3" open>

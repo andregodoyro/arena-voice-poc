@@ -1,4 +1,4 @@
-import { useEffect, useState, useRef } from 'react';
+import { useEffect, useState, useRef, useCallback } from 'react';
 import { HubConnectionBuilder, LogLevel } from '@microsoft/signalr';
 import { getBackendUrl, saveBackendUrlPreference } from '../api/apiClient';
 
@@ -22,6 +22,7 @@ export function useSignalR({
   onRoundArchived,
   onAudioConfigUpdated,
   onExperienceChanged,
+  onStandbyCameraUpdated,
   onReconnecting,
   onReconnected,
   onClose,
@@ -33,6 +34,7 @@ export function useSignalR({
   const [connectionStatus, setConnectionStatus] = useState('DESCONECTADO');
   const [connectionError, setConnectionError] = useState(null);
   const [reconnectVersion, setReconnectVersion] = useState(0);
+  const connectionRef = useRef(null);
 
   const callbacksRef = useRef({
     onChairTurned,
@@ -45,6 +47,7 @@ export function useSignalR({
     onRoundArchived,
     onAudioConfigUpdated,
     onExperienceChanged,
+    onStandbyCameraUpdated,
     onReconnecting,
     onReconnected,
     onClose,
@@ -61,6 +64,7 @@ export function useSignalR({
     onRoundArchived,
     onAudioConfigUpdated,
     onExperienceChanged,
+    onStandbyCameraUpdated,
     onReconnecting,
     onReconnected,
     onClose,
@@ -252,6 +256,13 @@ export function useSignalR({
       }
     });
 
+    // 10C. Controle remoto da câmera Stand-by em tempo real (Etapa 2.1)
+    connection.on('StandbyCameraUpdated', (pose) => {
+      if (callbacksRef.current.onStandbyCameraUpdated) {
+        callbacksRef.current.onStandbyCameraUpdated(pose);
+      }
+    });
+
     // 11. Eventos de Dispositivos ESP32 (Local Show Mode — ADR-029)
     ['DeviceRegistered', 'DeviceReady', 'DeviceHeartbeat', 'DeviceStatusChanged', 'DeviceDisconnected', 'DeviceStatusUpdated'].forEach((evtName) => {
       connection.on(evtName, (data) => {
@@ -260,10 +271,14 @@ export function useSignalR({
     });
 
     // ── Iniciar Conexão ────────────────────────────────────────────────────
+    connectionRef.current = connection;
     startConnection();
 
     return () => {
       disposed = true;
+      if (connectionRef.current === connection) {
+        connectionRef.current = null;
+      }
 
       if (reconnectTimer) {
         clearTimeout(reconnectTimer);
@@ -273,12 +288,26 @@ export function useSignalR({
     };
   }, [backendUrl]);
 
+  const sendStandbyCameraPose = useCallback(async (pose) => {
+    const conn = connectionRef.current;
+    if (!conn || conn.state !== 'Connected') {
+      return { ok: false, error: 'SignalR desconectado' };
+    }
+    try {
+      await conn.invoke('SendStandbyCameraPose', pose);
+      return { ok: true };
+    } catch (err) {
+      return { ok: false, error: err?.message || 'Falha ao enviar câmera' };
+    }
+  }, []);
+
   return {
     connectionStatus,
     connectionError,
     backendUrl,
     reconnectVersion,
     setBackendUrl: handleBackendUrlChange,
+    sendStandbyCameraPose,
   };
 }
 

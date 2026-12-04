@@ -36,6 +36,7 @@ export function StagePage({
   const pitchState = propsPitchState || context?.pitchState || null;
   const jury = propsJury || context?.jury || [];
   const experienceState = propsExperienceState || context?.experienceState || null;
+  const standbyCameraPose = context?.standbyCameraPose || null;
 
   const authoritativeExperienceId = experienceState?.activeExperienceId || 'live-show';
   const [renderedExperienceId, setRenderedExperienceId] = useState(authoritativeExperienceId);
@@ -89,6 +90,7 @@ export function StagePage({
         currentEvent={currentEvent}
         experienceId={activeDefinition.id}
         experienceState={experienceState}
+        standbyCameraPose={standbyCameraPose}
       />
 
       {/* HUD Contemplativa Específica da Experiência Ativa (0 controles operacionais) */}
