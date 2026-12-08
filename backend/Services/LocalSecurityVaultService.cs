@@ -16,6 +16,7 @@ public sealed class LocalSecurityVaultService : ILocalSecurityVaultService
 {
     public const int CurrentFormatVersion = 1;
     private const string VaultFileName = "vault.dat";
+    private const string DbAppRoleFileName = "db_app_role.dat";
 
     private readonly string _vaultDirectory;
     private readonly string _vaultFilePath;
@@ -142,6 +143,76 @@ public sealed class LocalSecurityVaultService : ILocalSecurityVaultService
     public bool IsJwtSecretConfigured()
     {
         return _jwtSecretBytes is not null && _jwtSecretBytes.Length >= 32;
+    }
+
+    private string? _cachedAppDbPassword;
+
+    [SupportedOSPlatform("windows")]
+    public string GetOrCreateAppDbPassword()
+    {
+        EnsureLoaded();
+        if (!string.IsNullOrEmpty(_cachedAppDbPassword))
+        {
+            return _cachedAppDbPassword;
+        }
+
+        lock (_initLock)
+        {
+            if (!string.IsNullOrEmpty(_cachedAppDbPassword))
+            {
+                return _cachedAppDbPassword;
+            }
+
+            if (!OperatingSystem.IsWindows())
+            {
+                throw new SecurityVaultException("GetOrCreateAppDbPassword requer Windows DPAPI.");
+            }
+
+            var dbFilePath = Path.Combine(_vaultDirectory, DbAppRoleFileName);
+            using var mutex = AcquireVaultMutex(dbFilePath);
+            EnsureVaultDirectoryWithAcl();
+
+            var entropy = Encoding.UTF8.GetBytes($"ArenaVoice.AppDbRole.v1:{_status!.InstallationId}");
+            if (File.Exists(dbFilePath))
+            {
+                var raw = File.ReadAllBytes(dbFilePath);
+                var plain = WindowsDpapi.UnprotectCurrentUser(raw, entropy);
+                try
+                {
+                    _cachedAppDbPassword = Encoding.UTF8.GetString(plain);
+                    return _cachedAppDbPassword;
+                }
+                finally
+                {
+                    CryptographicOperations.ZeroMemory(plain);
+                }
+            }
+
+            var passBytes = RandomNumberGenerator.GetBytes(32);
+            var password = Convert.ToBase64String(passBytes)
+                .Replace('+', '-')
+                .Replace('/', '_')
+                .TrimEnd('=');
+            var plainBytes = Encoding.UTF8.GetBytes(password);
+            var protectedBytes = WindowsDpapi.ProtectCurrentUser(plainBytes, entropy);
+            CryptographicOperations.ZeroMemory(plainBytes);
+
+            var tempFile = Path.Combine(_vaultDirectory, $"{DbAppRoleFileName}.{Guid.NewGuid():N}.tmp");
+            try
+            {
+                File.WriteAllBytes(tempFile, protectedBytes);
+                ApplyRestrictiveFileAcl(tempFile);
+                File.Move(tempFile, dbFilePath, overwrite: false);
+                ApplyRestrictiveFileAcl(dbFilePath);
+            }
+            finally
+            {
+                SafeDeleteTemp(tempFile);
+            }
+
+            _cachedAppDbPassword = password;
+            return _cachedAppDbPassword;
+        }
     }
 
     private void EnsureLoaded()

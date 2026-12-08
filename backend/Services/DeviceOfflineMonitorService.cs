@@ -36,6 +36,7 @@ public class DeviceOfflineMonitorService : BackgroundService
                 var svc = scope.ServiceProvider.GetService<IDeviceRegistryService>();
                 if (svc is null) continue;
 
+                using var _ = ArenaVoicePocBackend.Persistence.Security.ArenaDbSecurityContext.BeginSystemAuth();
                 var newlyOffline = await svc.MarkOfflineIfStaleAsync(OfflineThreshold, stoppingToken);
                 foreach (var d in newlyOffline)
                 {

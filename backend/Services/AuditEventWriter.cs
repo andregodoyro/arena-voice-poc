@@ -87,6 +87,7 @@ public class AuditEventWriter : BackgroundService
 
         try
         {
+            using var _ = ArenaVoicePocBackend.Persistence.Security.ArenaDbSecurityContext.BeginSystemAuth();
             await using var context = await _contextFactory.CreateDbContextAsync(ct);
             var entities = batch.Select(b => b.ToEntity()).ToList();
 

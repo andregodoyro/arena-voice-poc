@@ -28,4 +28,5 @@ public interface ILocalSecurityVaultService
     string GetInstallationId();
     byte[] GetJwtSecretBytes();
     bool IsJwtSecretConfigured();
+    string GetOrCreateAppDbPassword();
 }

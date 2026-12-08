@@ -43,8 +43,15 @@ public static class DatabaseStartupValidator
         }
 
         // 2. Conectividade direta do EF Core e aplicação atômica de migrações
-        using var scope = serviceProvider.CreateScope();
-        var db = scope.ServiceProvider.GetRequiredService<ArenaDbContext>();
+        // 2. Conectividade direta do EF Core e aplicação atômica de migrações (sempre com credencial de migração)
+        var dbOptsBuilder = new DbContextOptionsBuilder<ArenaDbContext>();
+        dbOptsBuilder.UseNpgsql(options.ConnectionString, npgsqlOpt =>
+        {
+            npgsqlOpt.CommandTimeout(options.CommandTimeoutSeconds);
+        });
+        dbOptsBuilder.ConfigureWarnings(w => w.Ignore(Microsoft.EntityFrameworkCore.Diagnostics.RelationalEventId.PendingModelChangesWarning));
+        using var db = new ArenaDbContext(dbOptsBuilder.Options);
+
 
         try
         {

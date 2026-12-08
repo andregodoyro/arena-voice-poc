@@ -9,6 +9,7 @@ using ArenaVoicePocBackend.Domain.DTOs;
 using ArenaVoicePocBackend.Domain.Entities;
 using ArenaVoicePocBackend.Domain.Enums;
 using ArenaVoicePocBackend.Persistence;
+using ArenaVoicePocBackend.Persistence.Options;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Options;
 using Microsoft.IdentityModel.Tokens;
@@ -21,6 +22,7 @@ public sealed class AuthService : IAuthService
     private readonly IDbContextFactory<ArenaDbContext>? _dbFactory;
     private readonly IAuditEventPublisher _auditPublisher;
     private readonly ILogger<AuthService> _logger;
+    private readonly ArenaPersistenceOptions? _persistenceOptions;
     private readonly byte[] _jwtKeyBytes;
 
     // Fallback para modo ARENA_STORAGE=memory
@@ -50,12 +52,14 @@ public sealed class AuthService : IAuthService
         IAuditEventPublisher auditPublisher,
         ILogger<AuthService> logger,
         IDbContextFactory<ArenaDbContext>? dbFactory = null,
-        ILocalSecurityVaultService? vaultService = null)
+        ILocalSecurityVaultService? vaultService = null,
+        IOptions<ArenaPersistenceOptions>? persistenceOptions = null)
     {
         _options = options.Value;
         _auditPublisher = auditPublisher;
         _logger = logger;
         _dbFactory = dbFactory;
+        _persistenceOptions = persistenceOptions?.Value;
 
         if (vaultService is not null && vaultService.IsJwtSecretConfigured())
         {
@@ -183,7 +187,9 @@ public sealed class AuthService : IAuthService
 
         try
         {
+    using var _rlsScope = ArenaVoicePocBackend.Persistence.Security.ArenaDbSecurityContext.BeginSystemAuth();
             await using var db = await _dbFactory.CreateDbContextAsync(cancellationToken);
+            await using var tx = await db.Database.BeginTransactionAsync(cancellationToken);
             var keys = await db.SecurityApiKeys.AsNoTracking().ToListAsync(cancellationToken);
 
             // Bootstrap controlado: se security_api_keys estiver vazia e houver ARENA_DEVICE_API_KEY real no ambiente,
@@ -226,6 +232,7 @@ public sealed class AuthService : IAuthService
             var active = keys.FirstOrDefault(k => k.IsActive && !k.IsRevoked);
             var hasGrace = keys.Any(k => k.IsGracePrevious && !k.IsRevoked);
 
+            await tx.CommitAsync(cancellationToken);
             _cachedKeys = new CachedSecurityKeys(
                 activeOrGrace,
                 revoked,
@@ -235,6 +242,7 @@ public sealed class AuthService : IAuthService
                 keys.Count > 0
             );
         }
+
         catch (Exception ex)
         {
             _logger.LogWarning(ex, "AuthService: não foi possível carregar cache de security_api_keys.");
@@ -274,6 +282,24 @@ public sealed class AuthService : IAuthService
         if (!string.IsNullOrWhiteSpace(_options.DeviceApiKey)) return (_options.DeviceApiKey, "CONFIG:ArenaAuth:DeviceApiKey");
 
         return (string.Empty, "NONE");
+    }
+
+    private async Task<ArenaDbContext> CreateBootstrapDbContextAsync(CancellationToken cancellationToken)
+    {
+        if (_persistenceOptions is not null &&
+            !string.IsNullOrWhiteSpace(_persistenceOptions.ConnectionString) &&
+            !string.Equals(_persistenceOptions.StorageEngine, "memory", StringComparison.OrdinalIgnoreCase))
+        {
+            var builder = new DbContextOptionsBuilder<ArenaDbContext>();
+            builder.UseNpgsql(_persistenceOptions.ConnectionString, npgsqlOpt =>
+            {
+                npgsqlOpt.CommandTimeout(_persistenceOptions.CommandTimeoutSeconds);
+            });
+            builder.ConfigureWarnings(w => w.Ignore(Microsoft.EntityFrameworkCore.Diagnostics.RelationalEventId.PendingModelChangesWarning));
+            return new ArenaDbContext(builder.Options);
+        }
+
+        return await _dbFactory!.CreateDbContextAsync(cancellationToken);
     }
 
     public async Task EnsureSeedUsersAsync(CancellationToken cancellationToken = default)
@@ -330,15 +356,17 @@ public sealed class AuthService : IAuthService
             return;
         }
 
-        await using var db = await _dbFactory.CreateDbContextAsync(cancellationToken);
+using var _rlsScope = ArenaVoicePocBackend.Persistence.Security.ArenaDbSecurityContext.BeginSystemAuth();
+            await using var db = await _dbFactory.CreateDbContextAsync(cancellationToken);
+        await using var bootstrapDb = await CreateBootstrapDbContextAsync(cancellationToken);
         var added = 0;
 
         foreach (var item in seedList)
         {
-            var exists = await db.Users.AnyAsync(u => u.Email == item.Email, cancellationToken);
+            var exists = await bootstrapDb.Users.AnyAsync(u => u.Id == item.Id || u.Email == item.Email, cancellationToken);
             if (!exists)
             {
-                db.Users.Add(new User
+                bootstrapDb.Users.Add(new User
                 {
                     Id = item.Id,
                     Name = item.Name,
@@ -353,6 +381,12 @@ public sealed class AuthService : IAuthService
             }
         }
 
+        if (added > 0)
+        {
+            await bootstrapDb.SaveChangesAsync(cancellationToken);
+            _logger.LogInformation("✅ AuthService: {Count} usuário(s) iniciais semeados no PostgreSQL.", added);
+            added = 0;
+        }
         if (added > 0)
         {
             await db.SaveChangesAsync(cancellationToken);
@@ -381,7 +415,8 @@ public sealed class AuthService : IAuthService
         var normalizedEmail = email.Trim().ToLowerInvariant();
         var displayName = string.IsNullOrWhiteSpace(name) ? $"{role} Arena" : name.Trim();
 
-        await using var db = await _dbFactory.CreateDbContextAsync(cancellationToken);
+using var _rlsScope = ArenaVoicePocBackend.Persistence.Security.ArenaDbSecurityContext.BeginSystemAuth();
+            await using var db = await _dbFactory.CreateDbContextAsync(cancellationToken);
         var existing = await db.Users.FirstOrDefaultAsync(u => u.Email == normalizedEmail, cancellationToken);
         var now = DateTimeOffset.UtcNow;
 
@@ -476,8 +511,11 @@ public sealed class AuthService : IAuthService
         }
         else
         {
+    using var _rlsScope = ArenaVoicePocBackend.Persistence.Security.ArenaDbSecurityContext.BeginSystemAuth();
             await using var db = await _dbFactory.CreateDbContextAsync(cancellationToken);
+            await using var tx = await db.Database.BeginTransactionAsync(cancellationToken);
             user = await db.Users.FirstOrDefaultAsync(u => u.Email == normalizedEmail, cancellationToken);
+            await tx.CommitAsync(cancellationToken);
         }
 
         if (user == null || !user.IsActive || !BCrypt.Net.BCrypt.Verify(password, user.PasswordHash))
@@ -537,12 +575,15 @@ public sealed class AuthService : IAuthService
         }
         else
         {
+    using var _rlsScope = ArenaVoicePocBackend.Persistence.Security.ArenaDbSecurityContext.BeginSystemAuth();
             await using var db = await _dbFactory.CreateDbContextAsync(cancellationToken);
+            await using var tx = await db.Database.BeginTransactionAsync(cancellationToken);
             user = await db.Users.FirstOrDefaultAsync(u =>
                 u.IsActive &&
                 u.RefreshTokenHash == tokenHash &&
                 u.RefreshTokenExpiresAt != null &&
                 u.RefreshTokenExpiresAt > now, cancellationToken);
+            await tx.CommitAsync(cancellationToken);
         }
 
         if (user == null)
@@ -584,7 +625,9 @@ public sealed class AuthService : IAuthService
         }
         else
         {
+    using var _rlsScope = ArenaVoicePocBackend.Persistence.Security.ArenaDbSecurityContext.BeginSystemAuth();
             await using var db = await _dbFactory.CreateDbContextAsync(cancellationToken);
+            await using var tx = await db.Database.BeginTransactionAsync(cancellationToken);
             var user = await db.Users.FirstOrDefaultAsync(u => u.Id == userId, cancellationToken);
             if (user != null)
             {
@@ -593,6 +636,7 @@ public sealed class AuthService : IAuthService
                 user.UpdatedAt = DateTimeOffset.UtcNow;
                 userName = user.Name;
                 await db.SaveChangesAsync(cancellationToken);
+            await tx.CommitAsync(cancellationToken);
             }
         }
 
@@ -617,8 +661,11 @@ public sealed class AuthService : IAuthService
         }
         else
         {
+    using var _rlsScope = ArenaVoicePocBackend.Persistence.Security.ArenaDbSecurityContext.BeginSystemAuth();
             await using var db = await _dbFactory.CreateDbContextAsync(cancellationToken);
+            await using var tx = await db.Database.BeginTransactionAsync(cancellationToken);
             user = await db.Users.AsNoTracking().FirstOrDefaultAsync(u => u.Id == userId && u.IsActive, cancellationToken);
+            await tx.CommitAsync(cancellationToken);
         }
 
         return user == null ? null : MapProfile(user);
@@ -657,13 +704,17 @@ public sealed class AuthService : IAuthService
         }
         else
         {
+    using var _rlsScope = ArenaVoicePocBackend.Persistence.Security.ArenaDbSecurityContext.BeginSystemAuth();
             await using var db = await _dbFactory.CreateDbContextAsync(cancellationToken);
+            await using var tx = await db.Database.BeginTransactionAsync(cancellationToken);
             var tracked = await db.Users.FirstAsync(u => u.Id == user.Id, cancellationToken);
             tracked.RefreshTokenHash = refreshHash;
             tracked.RefreshTokenExpiresAt = refreshExpiresAt;
             tracked.LastLoginAt = now;
             tracked.UpdatedAt = now;
             await db.SaveChangesAsync(cancellationToken);
+            await db.SaveChangesAsync(cancellationToken);
+            await tx.CommitAsync(cancellationToken);
             user = tracked;
         }
 

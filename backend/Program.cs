@@ -249,14 +249,33 @@ if (string.Equals(effectiveStorageEngine, "memory", StringComparison.OrdinalIgno
 else
 {
     // Modo Oficial: PostgreSQL Portable via EF Core 10 + Npgsql
-    builder.Services.AddPooledDbContextFactory<ArenaDbContext>(opt =>
+    var useOperationalRlsRole = false;
+    var runtimeConnectionString = effectiveConnectionString;
+    if (OperatingSystem.IsWindows() &&
+        securityVault is not null &&
+        !string.Equals(Environment.GetEnvironmentVariable("ARENA_DB_ADMIN_ONLY"), "true", StringComparison.OrdinalIgnoreCase))
     {
-        opt.UseNpgsql(effectiveConnectionString, npgsqlOpt =>
+        useOperationalRlsRole = true;
+        runtimeConnectionString = PostgresRlsProvisioner.BuildOperationalConnectionString(
+            effectiveConnectionString,
+            securityVault.GetOrCreateAppDbPassword());
+    }
+
+    builder.Services.AddPooledDbContextFactory<ArenaDbContext>(opt =>
+
+    {
+        opt.UseNpgsql(runtimeConnectionString, npgsqlOpt =>
         {
             npgsqlOpt.CommandTimeout(persistenceOptions.CommandTimeoutSeconds);
         });
 
         opt.ConfigureWarnings(w => w.Ignore(Microsoft.EntityFrameworkCore.Diagnostics.RelationalEventId.PendingModelChangesWarning));
+        if (useOperationalRlsRole)
+        {
+            opt.AddInterceptors(
+                new ArenaVoicePocBackend.Persistence.Security.PostgresRlsTransactionInterceptor(),
+                new ArenaVoicePocBackend.Persistence.Security.PostgresRlsCommandInterceptor());
+        }
 
         if (persistenceOptions.EnableSensitiveDataLogging)
         {
@@ -316,6 +335,13 @@ app.Use(async (context, next) =>
 // Validação de inicialização e aplicação automática de migrações no boot
 var logger = app.Services.GetRequiredService<ILoggerFactory>().CreateLogger("DatabaseStartup");
 DatabaseStartupValidator.ValidateAndMigrate(app.Services, logger);
+if (OperatingSystem.IsWindows() &&
+    securityVault is not null &&
+    !string.Equals(effectiveStorageEngine, "memory", StringComparison.OrdinalIgnoreCase) &&
+    !string.Equals(Environment.GetEnvironmentVariable("ARENA_DB_ADMIN_ONLY"), "true", StringComparison.OrdinalIgnoreCase))
+{
+    PostgresRlsProvisioner.EnsureRolesAndRls(effectiveConnectionString, securityVault.GetOrCreateAppDbPassword(), logger);
+}
 
 // Modo CLI administrativo local (Bootstrap / Recuperação sem endpoints públicos e sem SQL manual)
 if (args.Any(a => a.Equals("--admin-bootstrap", StringComparison.OrdinalIgnoreCase) ||
@@ -358,7 +384,10 @@ using (var seedScope = app.Services.CreateScope())
 {
 if (!string.Equals(effectiveStorageEngine, "memory", StringComparison.OrdinalIgnoreCase))
 {
+using (ArenaVoicePocBackend.Persistence.Security.ArenaDbSecurityContext.BeginSystemAuth())
+{
     await seedScope.ServiceProvider.GetRequiredService<ISoundLibraryService>().EnsureSeededAsync();
+}
 }
 }
 
@@ -367,6 +396,29 @@ app.UseWebSockets();
 app.UseCors();
 app.UseAuthentication();
 app.UseAuthorization();
+
+app.Use(async (context, next) =>
+{
+    var role = "Anonymous";
+    var userId = string.Empty;
+    if (context.User?.Identity?.IsAuthenticated == true)
+    {
+        role = context.User.FindFirst(System.Security.Claims.ClaimTypes.Role)?.Value ?? "Anonymous";
+        userId = context.User.FindFirst(System.Security.Claims.ClaimTypes.NameIdentifier)?.Value ?? string.Empty;
+    }
+    else if (context.Request.Headers.TryGetValue("X-Device-Key", out var dk))
+    {
+        var authSvc = context.RequestServices.GetRequiredService<IAuthService>();
+        if (authSvc.ValidateDeviceKey(dk.ToString()))
+        {
+            role = "Device";
+            userId = "esp32";
+        }
+    }
+
+    using var _rlsScope = ArenaVoicePocBackend.Persistence.Security.ArenaDbSecurityContext.BeginScope(role, userId);
+    await next();
+});
 
 // Endpoints de Autenticação JWT (/api/auth/login, /refresh, /logout, /me)
 app.MapArenaAuthEndpoints();
