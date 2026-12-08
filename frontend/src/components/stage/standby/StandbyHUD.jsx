@@ -63,6 +63,7 @@ export function StandbyHUD({ currentEvent = null }) {
           <span className="uppercase tracking-wider">Arena em Stand-by</span>
         </div>
       </header>
+
     </div>
   );
 }

@@ -7,13 +7,15 @@ const http = require('http');
 const { spawn, execSync } = require('child_process');
 const path = require('path');
 const { getDotnetExe, getPsqlExe } = require('./tool-locator.cjs');
+const { loginAs, authHeaders } = require('./test-auth-helper.cjs');
 
 const BACKEND_DIR = path.resolve(__dirname, '../backend');
 const DOTNET_EXE = getDotnetExe();
 const PSQL = getPsqlExe();
-const BASE_URL = 'http://127.0.0.1:5000';
+const BASE_URL = process.env.ARENA_API_URL || 'http://127.0.0.1:5000';
 
 let backendProcess = null;
+let operatorToken = '';
 
 function sleep(ms) {
   return new Promise(resolve => setTimeout(resolve, ms));
@@ -68,23 +70,20 @@ function killBackend() {
     } catch (e) {}
     backendProcess = null;
   }
-  try {
-    execSync('taskkill /F /IM ArenaVoicePocBackend.exe', { stdio: 'ignore' });
-  } catch (e) {}
 }
 
-function request(method, path, body = null) {
+function request(method, reqPath, body = null) {
   return new Promise((resolve, reject) => {
-    const url = new URL(path, BASE_URL);
+    const url = new URL(reqPath, BASE_URL);
     const options = {
       method,
       hostname: url.hostname,
       port: url.port,
       path: url.pathname + url.search,
-      headers: {
+      headers: authHeaders(operatorToken, {
         'Accept': 'application/json',
         'Content-Type': 'application/json'
-      }
+      })
     };
 
     const req = http.request(options, (res) => {
@@ -116,6 +115,7 @@ async function runValidation() {
   console.log('======================================================\n');
 
   await ensureBackendRunning();
+  operatorToken = await loginAs('Operator', { baseUrl: BASE_URL });
 
   // 1. Criar Projeto
   console.log('\n[1] Criando Projeto...');
@@ -168,10 +168,10 @@ async function runValidation() {
   const chairRes = await request('POST', '/api/chair-press', { chairId: 1, source: 'ESP32' });
   console.log(`   Status: ${chairRes.status}, Accepted: ${chairRes.data?.accepted}`);
 
-  // 7. Resetar Cadeiras
-  console.log('[7] Resetando Cadeiras...');
-  const resetChairsRes = await request('POST', '/api/reset');
-  console.log(`   Status: ${resetChairsRes.status}`);
+  // 7. Reset
+  console.log('[7] Executando Reset...');
+  const resetRes = await request('POST', '/api/reset');
+  console.log(`   Status: ${resetRes.status}`);
 
   console.log('\nAguardando 800ms para descarga do buffer pelo AuditEventWriter...');
   await sleep(800);
@@ -180,26 +180,34 @@ async function runValidation() {
   console.log('   CONSULTA DIRETA EM AUDIT_EVENTS (POSTGRESQL)                                 ');
   console.log('================================================================================\n');
 
+  const pgHost = process.env.POSTGRES_HOST || 'localhost';
+  const pgPort = process.env.POSTGRES_PORT || '5432';
+  const pgDb = process.env.POSTGRES_DATABASE || 'arena_voice';
+  const pgUser = process.env.POSTGRES_USER || 'postgres';
+  const pgEnv = { ...process.env, PGPASSWORD: process.env.POSTGRES_PASSWORD || 'postgres' };
+
   const sqlQuery = `SELECT id, event_type, aggregate_type, aggregate_id, actor_type, to_char(occurred_at, 'HH24:MI:SS.MS') as time, success, payload::text as payload_preview FROM audit_events ORDER BY id DESC LIMIT 15;`;
-  const result = execSync(`"${PSQL}" -U postgres -d arena_voice -c "${sqlQuery}"`).toString();
+  const result = execSync(`"${PSQL}" -h ${pgHost} -p ${pgPort} -U ${pgUser} -d ${pgDb} -c "${sqlQuery}"`, { env: pgEnv }).toString();
   console.log(result);
 
   const countQuery = `SELECT count(*) FROM audit_events;`;
-  const countResult = execSync(`"${PSQL}" -U postgres -d arena_voice -t -c "${countQuery}"`).toString().trim();
+  const countResult = execSync(`"${PSQL}" -h ${pgHost} -p ${pgPort} -U ${pgUser} -d ${pgDb} -t -c "${countQuery}"`, { env: pgEnv }).toString().trim();
   console.log(`TOTAL DE EVENTOS GRAVADOS EM AUDIT_EVENTS: ${countResult}`);
 
   killBackend();
 
   if (parseInt(countResult, 10) > 0) {
     console.log('\n✅ SUCESSO: Eventos gravados e auditados com êxito na tabela audit_events!');
+    console.log('RESULTADO FINAL: 1 pass, 0 fail');
   } else {
     console.error('\n❌ FALHA: audit_events permaneceu vazio.');
+    console.log('RESULTADO FINAL: 0 pass, 1 fail');
     process.exit(1);
   }
 }
 
 runValidation().catch(err => {
+  console.error('Erro fatal na validação:', err);
   killBackend();
-  console.error('Erro na validação:', err);
   process.exit(1);
 });

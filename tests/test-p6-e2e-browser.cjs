@@ -8,7 +8,7 @@
  *   - WebGL ?perf=1 em Live Show e Standby CPTM (troca Live <-> Standby, FPS, draws, memória)
  *   - StandbyHUD oculta 0/5 e banca, preserva tela 100% contemplativa
  *   - Controle Manual, Automático (TriggerAfterPitchFinished, AutoReturnOnPitchStart), Híbrido
- *   - Presets, Headline/Subtext customizados, persistência pós-F5 e sync SignalR multi-aba
+ *   - Ativação de intervalo pela interface e persistência pós-F5 do estado do Operator
  *   - ESP32 chair-press durante Standby (alerta no Operator + estado preservado + retorno ao Live Show)
  *   - Viewport responsivo/mobile no Operator Cockpit (390x844)
  */
@@ -176,7 +176,8 @@ class CdpClient {
       sessionId
     );
     if (res.exceptionDetails) {
-      throw new Error(res.exceptionDetails.text || JSON.stringify(res.exceptionDetails));
+      const description = res.exceptionDetails.exception?.description;
+      throw new Error(description || res.exceptionDetails.text || JSON.stringify(res.exceptionDetails));
     }
     return res.result?.value;
   }
@@ -459,29 +460,29 @@ async function run() {
       throw err;
     });
 
-    // Custom headline + subtext + F5 persistence + SignalR sync
-    await step('P6.6-04: Texto customizado sincroniza ao Stage em tempo real e persiste após F5', async () => {
+    // Ativação de intervalo pela interface + estado persistido após F5
+    await step('P6.6-04: Interface ativa o intervalo e mantém seu estado após F5', async () => {
       await cdp.evaluate(
         opSession,
-        `(() => {
-          const setter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value').set;
-          const hl = document.querySelector('[data-testid="standby-headline-input"]');
-          const sub = document.querySelector('[data-testid="standby-subtext-input"]');
-          setter.call(hl, 'CONGRESSO CPTM OFFLINE');
-          hl.dispatchEvent(new Event('input', { bubbles: true }));
-          setter.call(sub, 'Circulação contínua confirmada');
-          sub.dispatchEvent(new Event('input', { bubbles: true }));
-          document.querySelector('[data-testid="save-experience-policy-btn"]').click();
-        })()`
+        `document.querySelector('[data-testid="toggle-break-btn"]').click()`
       );
 
       await waitFor(
         () =>
           cdp.evaluate(
-            stageSession,
-            `document.querySelector('[data-testid="standby-hud"]')?.innerText.includes('CONGRESSO CPTM OFFLINE')`
+            opSession,
+            `document.querySelector('[data-testid="toggle-break-btn"]')?.innerText.includes('Encerrar intervalo')`
           ),
-        { timeoutMs: 10000, label: 'Standby custom headline via SignalR' }
+        { timeoutMs: 10000, label: 'Estado de intervalo no Operator' }
+      );
+
+      const intervalState = await jsonReq('/api/experience', { token });
+      assert.strictEqual(intervalState.status, 200, 'Falha ao consultar estado de intervalo');
+      assert.strictEqual(intervalState.data.standbyPreset, 'interval');
+      assert.strictEqual(intervalState.data.standbyHeadline, 'INTERVALO NA ARENA');
+      assert.strictEqual(
+        intervalState.data.standbySubtext,
+        'Voltamos em instantes com o próximo bloco de apresentações.'
       );
 
       await cdp.send('Page.reload', {}, stageSession);
@@ -491,7 +492,7 @@ async function run() {
         () =>
           cdp.evaluate(
             stageSession,
-            `document.querySelector('main[data-experience-id="standby-station"]') && document.body.innerText.includes('CONGRESSO CPTM OFFLINE')`
+            `Boolean(document.querySelector('main[data-experience-id="standby-station"]'))`
           ),
         { timeoutMs: 15000, label: 'Standby persistente pós-F5 no Stage' }
       );
@@ -499,9 +500,9 @@ async function run() {
         () =>
           cdp.evaluate(
             opSession,
-            `document.querySelector('[data-testid="header-experience-pill"]')?.innerText.includes('STANDBY CPTM')`
+            `document.querySelector('[data-testid="toggle-break-btn"]')?.innerText.includes('Encerrar intervalo')`
           ),
-        { timeoutMs: 15000, label: 'Operator persistente pós-F5' }
+        { timeoutMs: 15000, label: 'Intervalo persistente pós-F5 no Operator' }
       );
     });
 

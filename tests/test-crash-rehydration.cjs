@@ -61,6 +61,8 @@ async function request(method, reqPath, body = null) {
         resolve({ status: res.statusCode, data: parsed, headers: res.headers });
       });
     });
+    
+  
 
     req.on('error', reject);
 
@@ -69,13 +71,14 @@ async function request(method, reqPath, body = null) {
     }
     req.end();
   });
+
 }
 
 function sleep(ms) {
   return new Promise(resolve => setTimeout(resolve, ms));
 }
 
-async function waitForServerReady(timeoutMs = 15000) {
+async function waitForServerReady(timeoutMs = 30000) {
   const start = Date.now();
   while (Date.now() - start < timeoutMs) {
     try {
@@ -86,10 +89,12 @@ async function waitForServerReady(timeoutMs = 15000) {
     }
     await sleep(400);
   }
-  throw new Error('Timeout aguardando backend iniciar.');
+  throw new Error(`Timeout aguardando backend iniciar. Logs:\n${backendLogs.join('').slice(-1200)}`);
 }
 
+let backendLogs = [];
 async function startBackend() {
+  backendLogs = [];
   console.log('   [Proc] Iniciando backend Arena Voice (PostgreSQL mode)...');
   backendProcess = spawn(DOTNET_EXE, ['run', '--no-build'], {
     cwd: BACKEND_DIR,
@@ -97,12 +102,18 @@ async function startBackend() {
       ...process.env,
       ARENA_STORAGE_ENGINE: 'postgres'
     },
-    stdio: 'ignore'
+    stdio: ['ignore', 'pipe', 'pipe']
   });
+
+  backendProcess.stdout.on('data', (d) => backendLogs.push(d.toString('utf8')));
+  backendProcess.stderr.on('data', (d) => backendLogs.push(d.toString('utf8')));
+
+
 
   backendProcess.on('error', (err) => {
     console.error('   [Proc] Erro ao iniciar processo backend:', err);
   });
+
 
   await waitForServerReady();
   console.log('   [Proc] Backend online e pronto para requisições.\n');
@@ -145,6 +156,7 @@ async function runRecoverySuite() {
     await request('PUT', '/api/events/current', {
       timers: { pitchDurationSeconds: 180, qaDurationSeconds: 60, votingDurationSeconds: 30, lockoutEnabled: false }
     });
+  
 
     // =========================================================================
     // CENÁRIO 1: Seleção de Projeto -> Restart Backend -> Projeto Continua

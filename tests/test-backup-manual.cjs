@@ -15,6 +15,7 @@
  */
 
 const http = require('http');
+const { loginAs, authHeaders } = require('./test-auth-helper.cjs');
 const fs = require('fs');
 const path = require('path');
 const { execSync } = require('child_process');
@@ -36,7 +37,7 @@ function assert(condition, label) {
     }
 }
 
-async function req(method, reqPath, body = null) {
+async function req(method, reqPath, body = null, extraHeaders = {}) {
     return new Promise((resolve, reject) => {
         const url = new URL(reqPath, BASE);
         const options = {
@@ -44,7 +45,7 @@ async function req(method, reqPath, body = null) {
             port: url.port,
             path: url.pathname + url.search,
             method,
-            headers: { 'Content-Type': 'application/json' },
+            headers: { 'Content-Type': 'application/json', ...extraHeaders },
             timeout: 10000
         };
 
@@ -85,7 +86,8 @@ async function run() {
 
     // 2. Consulta inicial de backups
     console.log('\n[2] Consulta inicial de backups (Filesystem como Fonte da Verdade)...');
-    const initialBackups = await req('GET', '/api/admin/backups');
+    const adminToken = await loginAs('Admin', { baseUrl: BASE });
+    const initialBackups = await req('GET', '/api/admin/backups', null, authHeaders(adminToken));
     assert(initialBackups.status === 200, 'GET /api/admin/backups retorna 200');
     assert(Array.isArray(initialBackups.body), 'Resposta é um array de backups');
     const countBefore = initialBackups.body.length;
@@ -93,7 +95,7 @@ async function run() {
 
     // 3. Disparo do backup manual
     console.log('\n[3] Disparo de backup manual via POST /api/admin/backup...');
-    const triggerRes = await req('POST', '/api/admin/backup');
+    const triggerRes = await req('POST', '/api/admin/backup', null, authHeaders(adminToken));
     assert(triggerRes.status === 202, 'POST /api/admin/backup retorna 202 Accepted');
     assert(triggerRes.durationMs < 200, `Resposta ultrarrápida no hot path (${triggerRes.durationMs}ms < 200ms)`);
     assert(triggerRes.body && triggerRes.body.jobId, 'Retorna jobId único');
@@ -112,7 +114,7 @@ async function run() {
     while (attempts < maxAttempts) {
         await sleep(500);
         attempts++;
-        const poll = await req('GET', '/api/admin/backups');
+        const poll = await req('GET', '/api/admin/backups', null, authHeaders(adminToken));
         if (poll.status === 200 && Array.isArray(poll.body) && poll.body.length > countBefore) {
             const candidate = poll.body[0];
             if (candidate.status === 'Completed' && candidate.sizeBytes > 1000) {
@@ -161,7 +163,7 @@ async function run() {
     console.log('\n[7] Verificação de rastreabilidade no Audit Trail (ADR-022)...');
     // Aguarda o flush periódico (200ms) do AuditEventWriter
     await sleep(400);
-    const auditRes = await req('GET', '/api/audit?includeTechnical=true&pageSize=30');
+    const auditRes = await req('GET', '/api/audit?includeTechnical=true&pageSize=30', null, authHeaders(adminToken));
     assert(auditRes.status === 200, 'GET /api/audit?includeTechnical=true retorna 200');
 
     const items = auditRes.body && auditRes.body.items ? auditRes.body.items : [];
@@ -180,7 +182,7 @@ async function run() {
 
     // 8. Ordenação decrescente de backups
     console.log('\n[8] Validação de ordenação decrescente do GET /api/admin/backups...');
-    const finalBackups = await req('GET', '/api/admin/backups');
+    const finalBackups = await req('GET', '/api/admin/backups', null, authHeaders(adminToken));
     if (finalBackups.body.length >= 2) {
         const d1 = new Date(finalBackups.body[0].createdAt).getTime();
         const d2 = new Date(finalBackups.body[1].createdAt).getTime();

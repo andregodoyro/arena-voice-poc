@@ -17,7 +17,7 @@ const BACKEND_DIR = path.resolve(__dirname, '../backend');
 const DOTNET_EXE = getDotnetExe();
 const PORT = 5058;
 const BASE_URL = `http://127.0.0.1:${PORT}`;
-const DEVICE_KEY = 'esp32-test-secret-key-2026';
+const DEVICE_KEY = process.env.ARENA_DEVICE_API_KEY || 'esp32-test-secret-key-2026';
 
 let passed = 0;
 let failed = 0;
@@ -187,9 +187,19 @@ async function runTests() {
     });
     assert(wrongKeyPress.status === 401, 'POST /api/chair-press com X-Device-Key incorreta retorna 401');
 
+    let activeDeviceKey = DEVICE_KEY;
+    const rotRes = await req('/api/admin/security/device-key/rotate', {
+      method: 'POST',
+      headers: authHeader(adminToken),
+      body: JSON.stringify({ keepPreviousInGrace: true, label: 'AuthAndRanking Test Key' }),
+    });
+    if (rotRes.status === 200 && rotRes.body?.generatedKey) {
+      activeDeviceKey = rotRes.body.generatedKey;
+    }
+
     const validKeyPress = await req('/api/chair-press', {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json', 'X-Device-Key': DEVICE_KEY },
+      headers: { 'Content-Type': 'application/json', 'X-Device-Key': activeDeviceKey },
       body: JSON.stringify({ chairId: 1, source: 'ESP32_TEST' }),
     });
     assert(validKeyPress.status === 200 || validKeyPress.status === 409, `POST /api/chair-press com X-Device-Key válida autentica (status ${validKeyPress.status})`);

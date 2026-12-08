@@ -4,6 +4,7 @@
  */
 
 const { getDotnetExe, getNodeExe } = require('./tool-locator.cjs');
+const { loginAs, authHeaders } = require('./test-auth-helper.cjs');
 const { spawn } = require('child_process');
 const http = require('http');
 const path = require('path');
@@ -77,6 +78,7 @@ async function run() {
   let proc = null;
   try {
     proc = await startBackendIfNeeded();
+    const operatorToken = await loginAs('Operator', { baseUrl: BASE_URL });
 
     // 1. Teste de rejeição de formato inválido
     console.log('[1] Validação de Tipos de Arquivo (POST /api/upload)');
@@ -86,16 +88,22 @@ async function run() {
     let body = `--${boundary}\r\nContent-Disposition: form-data; name="file"; filename="test.exe"\r\nContent-Type: application/octet-stream\r\n\r\nfake-exe-content\r\n--${boundary}--\r\n`;
     let res = await fetch(`${BASE_URL}/api/upload`, {
       method: 'POST',
-      headers: { 'Content-Type': `multipart/form-data; boundary=${boundary}` },
+      headers: authHeaders(operatorToken, { 'Content-Type': `multipart/form-data; boundary=${boundary}` }),
       body,
     });
     assert(res.status === 400, 'POST /api/upload rejeita .exe com HTTP 400', `Status: ${res.status}`);
 
     // Teste 1.2: Enviar arquivo .png (deve aceitar 200)
-    body = `--${boundary}\r\nContent-Disposition: form-data; name="file"; filename="test-mockup.png"\r\nContent-Type: image/png\r\n\r\nfake-png-content-data\r\n--${boundary}--\r\n`;
+    // Teste 1.2: Enviar arquivo .png válido (magic bytes PNG 1x1, deve aceitar 200)
+    const pngBytes = Buffer.from('89504E470D0A1A0A0000000D49484452000000010000000108060000001F15C4890000000A49444154789C63000100000500010D0A2DB40000000049454E44AE426082', 'hex');
+    const pngPartHeader = Buffer.from(`--${boundary}\r\nContent-Disposition: form-data; name="file"; filename="test-mockup.png"\r\nContent-Type: image/png\r\n\r\n`, 'utf8');
+    const pngPartFooter = Buffer.from(`\r\n--${boundary}--\r\n`, 'utf8');
+    const pngBody = Buffer.concat([pngPartHeader, pngBytes, pngPartFooter]);
+    body = pngBody;
+
     res = await fetch(`${BASE_URL}/api/upload`, {
       method: 'POST',
-      headers: { 'Content-Type': `multipart/form-data; boundary=${boundary}` },
+      headers: authHeaders(operatorToken, { 'Content-Type': `multipart/form-data; boundary=${boundary}` }),
       body,
     });
     assert(res.status === 200, 'POST /api/upload aceita .png com HTTP 200', `Status: ${res.status}`);
@@ -125,7 +133,7 @@ async function run() {
 
     const projRes = await fetch(`${BASE_URL}/api/projects`, {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
+      headers: authHeaders(operatorToken, { 'Content-Type': 'application/json' }),
       body: JSON.stringify(createProjectPayload),
     });
     assert(projRes.status === 201, 'POST /api/projects cria projeto com HTTP 201', `Status: ${projRes.status}`);
@@ -142,7 +150,7 @@ async function run() {
     console.log('\n[3] Atualização de Projeto (PUT /api/projects/{id})');
     const updateRes = await fetch(`${BASE_URL}/api/projects/${createdProject.id}`, {
       method: 'PUT',
-      headers: { 'Content-Type': 'application/json' },
+      headers: authHeaders(operatorToken, { 'Content-Type': 'application/json' }),
       body: JSON.stringify({
         description: 'Tese de inovação sustentável atualizada',
         mediaItems: [
@@ -156,7 +164,7 @@ async function run() {
     assert(updated.media?.items?.length === 1, 'Itens de galeria atualizados');
 
     // Limpeza
-    await fetch(`${BASE_URL}/api/projects/${createdProject.id}`, { method: 'DELETE' });
+    await fetch(`${BASE_URL}/api/projects/${createdProject.id}`, { method: 'DELETE', headers: authHeaders(operatorToken) });
     console.log('\n[Cleanup] Projeto de teste removido.');
 
   } catch (err) {

@@ -48,7 +48,7 @@ async function ensureActiveProject(token) {
   const projects = await api('/api/projects', { token });
   const first = Array.isArray(projects.data) ? projects.data[0] : null;
   if (first?.id) {
-    await api(`/api/projects/${first.id}/activate`, { method: 'POST', token });
+    await api(`/api/projects/${first.id}/select`, { method: 'POST', token });
     return first.id;
   }
   throw new Error('Nenhum projeto disponível para ensaio operacional.');
