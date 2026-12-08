@@ -19,14 +19,25 @@ public static class EndpointSecurityExtensions
 
     public static IServiceCollection AddArenaAuthenticationAndAuthorization(
         this IServiceCollection services,
-        IConfiguration configuration)
+        IConfiguration configuration,
+        ILocalSecurityVaultService? vaultService = null)
     {
         var authSection = configuration.GetSection(AuthOptions.SectionName);
         services.Configure<AuthOptions>(authSection);
 
         var authOptions = authSection.Get<AuthOptions>() ?? new AuthOptions();
-        var jwtSecret = AuthService.ResolveJwtSecret(authOptions);
-        var keyBytes = Encoding.UTF8.GetBytes(jwtSecret);
+        byte[] keyBytes;
+        if (vaultService is not null && vaultService.IsJwtSecretConfigured())
+        {
+            services.AddSingleton<ILocalSecurityVaultService>(vaultService);
+            keyBytes = vaultService.GetJwtSecretBytes();
+        }
+        else
+        {
+            var jwtSecret = AuthService.ResolveJwtSecret(authOptions);
+            keyBytes = Encoding.UTF8.GetBytes(jwtSecret);
+        }
+
 
         services.AddSingleton<IAuthService, AuthService>();
 
