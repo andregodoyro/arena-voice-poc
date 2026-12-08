@@ -220,6 +220,20 @@ export function AdminSecurityOverviewTab({ overview, loading, error, onRefresh, 
         />
       </div>
 
+      {overview?.vault && (
+        <div className="grid grid-cols-1 gap-4">
+          <StatusCard
+            icon={ShieldCheck}
+            title="Cofre Local (Windows DPAPI)"
+            ok={overview.vault.isInitialized && overview.vault.isDpapiProtected && overview.vault.hasRestrictiveAcl}
+            statusLabel={overview.vault.isInitialized ? 'PROTEGIDO' : 'AUSENTE'}
+            detail={`Installation ID: ${overview.vault.installationIdMasked}`}
+            subtext={`${overview.vault.protectionScope} · ${overview.vault.hasRestrictiveAcl ? 'ACLs restritivas ativas' : 'Verificar ACLs'}`}
+            onClick={() => onNavigateTab('credentials')}
+          />
+        </div>
+      )}
+
       {/* Alerts */}
       <div className="space-y-3">
         <h3 className="text-xs font-mono uppercase tracking-wider text-gray-400">

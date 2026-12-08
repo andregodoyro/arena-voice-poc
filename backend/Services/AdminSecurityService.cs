@@ -25,6 +25,7 @@ public sealed class AdminSecurityService : IAdminSecurityService
     private readonly IHostEnvironment _env;
     private readonly ILogger<AdminSecurityService> _logger;
     private readonly IDbContextFactory<ArenaDbContext>? _dbFactory;
+    private readonly ILocalSecurityVaultService? _vaultService;
 
     public AdminSecurityService(
         IAuthService authService,
@@ -33,7 +34,8 @@ public sealed class AdminSecurityService : IAdminSecurityService
         IOptions<ArenaPersistenceOptions> persistenceOptions,
         IHostEnvironment env,
         ILogger<AdminSecurityService> logger,
-        IDbContextFactory<ArenaDbContext>? dbFactory = null)
+        IDbContextFactory<ArenaDbContext>? dbFactory = null,
+        ILocalSecurityVaultService? vaultService = null)
     {
         _authService = authService;
         _audit = audit;
@@ -42,6 +44,7 @@ public sealed class AdminSecurityService : IAdminSecurityService
         _env = env;
         _logger = logger;
         _dbFactory = dbFactory;
+        _vaultService = vaultService;
     }
 
     public async Task<SecurityOverviewDto> GetOverviewAsync(CancellationToken ct = default)
@@ -58,43 +61,72 @@ public sealed class AdminSecurityService : IAdminSecurityService
                     ? "ENV:ArenaPersistence__ConnectionString"
                     : "CONFIG:ArenaPersistence:ConnectionString";
 
-        var jwtSource = !string.IsNullOrWhiteSpace(Environment.GetEnvironmentVariable("JWT_SECRET"))
-            ? "ENV:JWT_SECRET"
-            : !string.IsNullOrWhiteSpace(Environment.GetEnvironmentVariable("ArenaAuth__JwtSecret"))
-                ? "ENV:ArenaAuth__JwtSecret"
-                : !string.IsNullOrWhiteSpace(_authOptions.Value.JwtSecret)
-                    ? "CONFIG:ArenaAuth:JwtSecret"
-                    : "FALLBACK_LOCAL";
+        var vaultActive = _vaultService is not null && _vaultService.IsJwtSecretConfigured();
+        var envJwtPresent = !string.IsNullOrWhiteSpace(Environment.GetEnvironmentVariable("JWT_SECRET"))
+                         || !string.IsNullOrWhiteSpace(Environment.GetEnvironmentVariable("ArenaAuth__JwtSecret"));
 
-        var isFallbackJwt = AuthService.IsUsingFallbackJwtSecret(_authOptions.Value);
-        var jwtStatus = isFallbackJwt
-            ? (jwtSource == "FALLBACK_LOCAL" ? "FallbackLocal" : "InvalidOrWeak")
-            : "Configured";
-        var jwtItem = new SecurityStatusItemDto(
-            Status: jwtStatus,
-            Source: jwtSource,
-            IsValid: !isFallbackJwt,
-            Detail: isFallbackJwt
-                ? "JWT_SECRET usando fallback local de desenvolvimento. Gere uma chave >= 32 caracteres para produção."
-                : "Chave HMAC-SHA256 configurada com >= 32 caracteres."
-        );
-
-        if (isFallbackJwt)
+        SecurityStatusItemDto jwtItem;
+        if (vaultActive)
         {
-            alerts.Add(new SecurityAlertDto(
-                Severity: _env.IsProduction() ? "critical" : "warning",
-                Code: "JWT_FALLBACK_ACTIVE",
-                Title: "JWT Secret em fallback local",
-                Message: "O backend está assinando tokens com o segredo padrão de desenvolvimento.",
-                ActionHint: "Defina JWT_SECRET (>= 32 caracteres aleatórios) no .env local ou painel do servidor."
-            ));
+            jwtItem = new SecurityStatusItemDto(
+                Status: "Configured",
+                Source: "VAULT:DPAPI:CurrentUser",
+                IsValid: true,
+                Detail: "JWT Secret gerenciada pelo cofre local protegido (DPAPI CurrentUser)."
+            );
+
+            if (envJwtPresent)
+            {
+                alerts.Add(new SecurityAlertDto(
+                    Severity: "info",
+                    Code: "ENV_JWT_IGNORED_BY_VAULT",
+                    Title: "JWT_SECRET do .env ignorada pelo cofre oficial",
+                    Message: "O cofre local DPAPI é a fonte oficial do JWT Secret. A variável JWT_SECRET no ambiente não sobrescreve a identidade da instalação."
+                ));
+            }
+        }
+        else
+        {
+            var jwtSource = !string.IsNullOrWhiteSpace(Environment.GetEnvironmentVariable("JWT_SECRET"))
+                ? "ENV:JWT_SECRET"
+                : !string.IsNullOrWhiteSpace(Environment.GetEnvironmentVariable("ArenaAuth__JwtSecret"))
+                    ? "ENV:ArenaAuth__JwtSecret"
+                    : !string.IsNullOrWhiteSpace(_authOptions.Value.JwtSecret)
+                        ? "CONFIG:ArenaAuth:JwtSecret"
+                        : "FALLBACK_LOCAL";
+
+            var isFallbackJwt = AuthService.IsUsingFallbackJwtSecret(_authOptions.Value, _vaultService);
+            var jwtStatus = isFallbackJwt
+                ? (jwtSource == "FALLBACK_LOCAL" ? "FallbackLocal" : "InvalidOrWeak")
+                : "Configured";
+            jwtItem = new SecurityStatusItemDto(
+                Status: jwtStatus,
+                Source: jwtSource,
+                IsValid: !isFallbackJwt,
+                Detail: isFallbackJwt
+                    ? "JWT_SECRET usando fallback local de desenvolvimento. Gere uma chave >= 32 caracteres para produção."
+                    : "Chave HMAC-SHA256 configurada com >= 32 caracteres."
+            );
+
+            if (isFallbackJwt)
+            {
+                alerts.Add(new SecurityAlertDto(
+                    Severity: _env.IsProduction() ? "critical" : "warning",
+                    Code: "JWT_FALLBACK_ACTIVE",
+                    Title: "JWT Secret em fallback local",
+                    Message: "O backend está assinando tokens com o segredo padrão de desenvolvimento.",
+                    ActionHint: "Defina JWT_SECRET (>= 32 caracteres aleatórios) no .env local ou painel do servidor."
+                ));
+            }
         }
 
         await _authService.RefreshDeviceKeyCacheAsync(ct);
         var keySnap = _authService.GetDeviceKeyRuntimeSnapshot();
-        var hasValidKey = keySnap.HasDbActiveKey || (keySnap.HasEnvKey && !keySnap.EnvKeyRevoked);
-        var effectiveKeySource = keySnap.HasDbActiveKey
-            ? (keySnap.HasEnvKey && !keySnap.EnvKeyRevoked ? $"DB_ROTATED + {keySnap.EnvSource}" : "DB_ROTATED")
+        var hasValidKey = keySnap.HasAnyDbKey
+            ? keySnap.HasDbActiveKey
+            : (keySnap.HasEnvKey && !keySnap.EnvKeyRevoked);
+        var effectiveKeySource = keySnap.HasAnyDbKey
+            ? (keySnap.HasDbActiveKey ? "POSTGRES:security_api_keys" : "POSTGRES:REVOKED")
             : (keySnap.HasEnvKey ? (keySnap.EnvKeyRevoked ? $"{keySnap.EnvSource} (REVOGADA)" : keySnap.EnvSource) : "NONE");
 
         var deviceKeyItem = new SecurityStatusItemDto(

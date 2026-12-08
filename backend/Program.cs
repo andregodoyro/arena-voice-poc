@@ -186,7 +186,15 @@ builder.Services.PostConfigure<ArenaPersistenceOptions>(opts =>
 // =========================================================================
 // AUTENTICAÇÃO JWT, RBAC & HARDWARE DEVICE AUTH (MILESTONE 5H)
 // =========================================================================
-builder.Services.AddArenaAuthenticationAndAuthorization(builder.Configuration);
+LocalSecurityVaultService? securityVault = null;
+var isRenderEnv = !string.IsNullOrWhiteSpace(Environment.GetEnvironmentVariable("RENDER"));
+if (OperatingSystem.IsWindows() && !isRenderEnv)
+{
+    securityVault = new LocalSecurityVaultService();
+    securityVault.InitializeOrLoad();
+}
+
+builder.Services.AddArenaAuthenticationAndAuthorization(builder.Configuration, securityVault);
 
 // =========================================================================
 // ADMIN USER SERVICE — PAINEL ADMINISTRATIVO DE USUÁRIOS (MILESTONE 5I)
@@ -271,7 +279,7 @@ var isStrictProduction = string.Equals(explicitAspNetEnv, "Production", StringCo
 if (isStrictProduction)
 {
     var authOpts = app.Services.GetRequiredService<Microsoft.Extensions.Options.IOptions<AuthOptions>>().Value;
-    if (AuthService.IsUsingFallbackJwtSecret(authOpts))
+    if (AuthService.IsUsingFallbackJwtSecret(authOpts, securityVault))
     {
         throw new InvalidOperationException(
             "ERRO DE SEGURANÇA: JWT_SECRET não configurada ou utilizando fallback inseguro em ambiente de Produção. Defina JWT_SECRET com >= 32 caracteres.");
@@ -348,7 +356,10 @@ if (args.Any(a => a.Equals("--admin-bootstrap", StringComparison.OrdinalIgnoreCa
 await app.Services.GetRequiredService<IAuthService>().EnsureSeedUsersAsync();
 using (var seedScope = app.Services.CreateScope())
 {
+if (!string.Equals(effectiveStorageEngine, "memory", StringComparison.OrdinalIgnoreCase))
+{
     await seedScope.ServiceProvider.GetRequiredService<ISoundLibraryService>().EnsureSeededAsync();
+}
 }
 
 app.UseWebSockets();
@@ -469,8 +480,50 @@ app.MapPost("/api/admin/users/{id}/reset-password", async (string id, ResetPassw
 // GET /api/admin/security/overview — Visão geral real de segurança (sem expor secrets)
 app.MapGet("/api/admin/security/overview", async (IAdminSecurityService secSvc, HttpContext http) =>
 {
+
     var overview = await secSvc.GetOverviewAsync(http.RequestAborted);
-    return Results.Ok(overview);
+    var vaultSvc = http.RequestServices.GetService<ILocalSecurityVaultService>();
+    object? vaultMeta = null;
+    if (vaultSvc is not null)
+    {
+        var st = vaultSvc.GetStatus();
+        var id = st.InstallationId;
+        var maskedId = id.Length >= 13 ? $"{id[..8]}••••{id[^4..]}" : "••••••••";
+        vaultMeta = new
+        {
+            st.IsInitialized,
+            installationIdMasked = maskedId,
+            st.FormatVersion,
+            st.ProvisionedAtUtc,
+            st.IsDpapiProtected,
+            st.HasRestrictiveAcl,
+            st.ProtectionScope
+        };
+    }
+
+    return Results.Ok(new
+    {
+        overview.BackendOperational,
+        overview.Environment,
+        overview.ShowMode,
+        overview.StorageEngine,
+        overview.PostgresConnected,
+        overview.DatabaseSource,
+        overview.SecurityValid,
+        overview.Jwt,
+        overview.DeviceApiKey,
+        overview.RequireDeviceKey,
+        overview.EnvDeviceKeyRevoked,
+        overview.HasGracePreviousKey,
+        overview.ActiveKeyHint,
+        overview.Users,
+        overview.Devices,
+        overview.KeyHistory,
+        overview.Alerts,
+        overview.CheckedAt,
+        vault = vaultMeta
+    });
+
 }).RequireAuthorization(EndpointSecurityExtensions.PolicyAdminOnly);
 
 // POST /api/admin/security/device-key/rotate — Gera e rotaciona Device API Key (retorno único do segredo)

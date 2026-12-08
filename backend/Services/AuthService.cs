@@ -40,7 +40,8 @@ public sealed class AuthService : IAuthService
         IReadOnlySet<string> RevokedHashes,
         bool HasDbActiveKey,
         bool HasDbGraceKey,
-        string? ActiveHint
+        string? ActiveHint,
+        bool HasAnyDbKey = false
     );
     private volatile CachedSecurityKeys _cachedKeys = new(Array.Empty<string>(), new HashSet<string>(StringComparer.OrdinalIgnoreCase), false, false, null);
 
@@ -48,25 +49,36 @@ public sealed class AuthService : IAuthService
         IOptions<AuthOptions> options,
         IAuditEventPublisher auditPublisher,
         ILogger<AuthService> logger,
-        IDbContextFactory<ArenaDbContext>? dbFactory = null)
+        IDbContextFactory<ArenaDbContext>? dbFactory = null,
+        ILocalSecurityVaultService? vaultService = null)
     {
         _options = options.Value;
         _auditPublisher = auditPublisher;
         _logger = logger;
         _dbFactory = dbFactory;
 
-        var resolvedSecret = ResolveJwtSecret(_options);
-        _jwtKeyBytes = Encoding.UTF8.GetBytes(resolvedSecret);
+        if (vaultService is not null && vaultService.IsJwtSecretConfigured())
+        {
+            _jwtKeyBytes = vaultService.GetJwtSecretBytes();
+        }
+        else
+        {
+            var resolvedSecret = ResolveJwtSecret(_options);
+            _jwtKeyBytes = Encoding.UTF8.GetBytes(resolvedSecret);
+    
+        }
+
     }
 
     public const string LocalDevFallbackJwtSecret = "ArenaVoice-LocalDev-Fallback-JWT-Secret-Key-2026-MustBeAtLeast32Bytes!";
 
-    public static bool IsUsingFallbackJwtSecret(AuthOptions options)
+    public static bool IsUsingFallbackJwtSecret(AuthOptions options, ILocalSecurityVaultService? vaultService = null)
     {
         var secret = Environment.GetEnvironmentVariable("JWT_SECRET")
                   ?? Environment.GetEnvironmentVariable("ArenaAuth__JwtSecret")
                   ?? options.JwtSecret;
 
+        if (vaultService is not null && vaultService.IsJwtSecretConfigured()) return false;
         return string.IsNullOrWhiteSpace(secret) || secret.Length < 32 || secret == LocalDevFallbackJwtSecret;
     }
 
@@ -94,6 +106,35 @@ public sealed class AuthService : IAuthService
     public bool ValidateDeviceKey(string? providedKey)
     {
         var snapshot = _cachedKeys;
+        // PostgreSQL é a fonte oficial quando existem chaves registradas em security_api_keys.
+        // Isso garante que .env antigo nunca burle rotação ou revogação feita no painel.
+        if (snapshot.HasAnyDbKey)
+        {
+            if (snapshot.ActiveOrGraceHashes.Count == 0)
+            {
+                return !_options.RequireDeviceKey;
+            }
+
+            if (string.IsNullOrWhiteSpace(providedKey))
+            {
+                return false;
+            }
+
+            var trimmedDb = providedKey.Trim();
+            var providedDbHashBytes = Encoding.UTF8.GetBytes(ComputeSha256(trimmedDb));
+            foreach (var candidateHash in snapshot.ActiveOrGraceHashes)
+            {
+                var expectedHashBytes = Encoding.UTF8.GetBytes(candidateHash);
+                if (expectedHashBytes.Length == providedDbHashBytes.Length &&
+                    CryptographicOperations.FixedTimeEquals(expectedHashBytes, providedDbHashBytes))
+                {
+                    return true;
+                }
+            }
+
+            return false;
+        }
+
         var (envKey, _) = ResolveDeviceApiKeyWithSource();
         var envHash = string.IsNullOrWhiteSpace(envKey) ? null : ComputeSha256(envKey.Trim());
         var envUsable = !string.IsNullOrWhiteSpace(envKey) &&
@@ -145,6 +186,33 @@ public sealed class AuthService : IAuthService
             await using var db = await _dbFactory.CreateDbContextAsync(cancellationToken);
             var keys = await db.SecurityApiKeys.AsNoTracking().ToListAsync(cancellationToken);
 
+            // Bootstrap controlado: se security_api_keys estiver vazia e houver ARENA_DEVICE_API_KEY real no ambiente,
+            // registra seu hash SHA-256 no PostgreSQL como fonte oficial inicial (sem armazenar texto puro).
+            if (keys.Count == 0)
+            {
+                var (envKey, _) = ResolveDeviceApiKeyWithSource();
+                const string placeholderKey = "substitua-por-uma-chave-esp32-local";
+                if (!string.IsNullOrWhiteSpace(envKey) &&
+                    !string.Equals(envKey.Trim(), placeholderKey, StringComparison.OrdinalIgnoreCase))
+                {
+                    var bootKey = new SecurityApiKey
+                    {
+                        Id = $"key-boot-{Guid.NewGuid():N}"[..20],
+                        Label = "Chave Inicial (.env bootstrap)",
+                        KeyHash = ComputeSha256(envKey.Trim()),
+                        KeyHint = "ENV-ORIG",
+                        IsActive = true,
+                        IsGracePrevious = false,
+                        IsRevoked = false,
+                        CreatedAt = DateTimeOffset.UtcNow,
+                        CreatedBy = "system-bootstrap"
+                    };
+                    db.SecurityApiKeys.Add(bootKey);
+                    await db.SaveChangesAsync(cancellationToken);
+                    keys = await db.SecurityApiKeys.AsNoTracking().ToListAsync(cancellationToken);
+                }
+            }
+
             var activeOrGrace = keys
                 .Where(k => !k.IsRevoked && (k.IsActive || k.IsGracePrevious))
                 .Select(k => k.KeyHash)
@@ -163,7 +231,8 @@ public sealed class AuthService : IAuthService
                 revoked,
                 active != null,
                 hasGrace,
-                active?.KeyHint
+                active?.KeyHint,
+                keys.Count > 0
             );
         }
         catch (Exception ex)
@@ -187,7 +256,8 @@ public sealed class AuthService : IAuthService
             EnvKeyRevoked: envRevoked,
             HasDbActiveKey: snapshot.HasDbActiveKey,
             HasDbGraceKey: snapshot.HasDbGraceKey,
-            ActiveKeyHint: snapshot.ActiveHint
+            ActiveKeyHint: snapshot.ActiveHint,
+            HasAnyDbKey: snapshot.HasAnyDbKey
         );
     }
 

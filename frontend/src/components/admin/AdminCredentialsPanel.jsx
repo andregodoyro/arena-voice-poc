@@ -294,6 +294,28 @@ export function AdminCredentialsPanel({ overview, onRefresh }) {
           </div>
         </div>
         <p className="text-xs text-gray-300">{overview?.jwt?.detail}</p>
+        {overview?.vault && (
+          <div className="text-xs text-gray-300 grid grid-cols-1 md:grid-cols-3 gap-3 bg-black/30 rounded-xl p-3 border border-white/5">
+            <div>
+              <span className="text-gray-500 block">Installation ID (mascarado)</span>
+              <span className="font-mono">{overview.vault.installationIdMasked}</span>
+            </div>
+            <div>
+              <span className="text-gray-500 block">Proteção Local</span>
+              <span className="font-mono">
+                {overview.vault.protectionScope} · {overview.vault.hasRestrictiveAcl ? 'ACLs NTFS OK' : 'ACLs pendentes'}
+              </span>
+            </div>
+            <div>
+              <span className="text-gray-500 block">Provisionado em</span>
+              <span className="font-mono">
+                {overview.vault.provisionedAtUtc
+                  ? new Date(overview.vault.provisionedAtUtc).toLocaleString('pt-BR')
+                  : 'N/A'}
+              </span>
+            </div>
+          </div>
+        )}
         <div className="p-3 rounded-xl bg-amber-950/25 border border-amber-500/30 text-xs text-amber-200 space-y-1">
           <div className="font-semibold">Procedimento controlado de rotação do JWT Secret:</div>
           <p className="opacity-90">

@@ -18,7 +18,8 @@ public sealed record DeviceKeyRuntimeSnapshot(
     bool EnvKeyRevoked,
     bool HasDbActiveKey,
     bool HasDbGraceKey,
-    string? ActiveKeyHint
+    string? ActiveKeyHint,
+    bool HasAnyDbKey = false
 );
 
 public interface IAuthService
