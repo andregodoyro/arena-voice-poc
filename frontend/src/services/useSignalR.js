@@ -23,6 +23,8 @@ export function useSignalR({
   onAudioConfigUpdated,
   onExperienceChanged,
   onStandbyCameraUpdated,
+  onMediaCommandUpdated,
+  onMediaStatusUpdated,
   onReconnecting,
   onReconnected,
   onClose,
@@ -48,6 +50,8 @@ export function useSignalR({
     onAudioConfigUpdated,
     onExperienceChanged,
     onStandbyCameraUpdated,
+    onMediaCommandUpdated,
+    onMediaStatusUpdated,
     onReconnecting,
     onReconnected,
     onClose,
@@ -65,6 +69,8 @@ export function useSignalR({
     onAudioConfigUpdated,
     onExperienceChanged,
     onStandbyCameraUpdated,
+    onMediaCommandUpdated,
+    onMediaStatusUpdated,
     onReconnecting,
     onReconnected,
     onClose,
@@ -263,6 +269,18 @@ export function useSignalR({
       }
     });
 
+    connection.on('MediaCommandUpdated', (command) => {
+      if (callbacksRef.current.onMediaCommandUpdated) {
+        callbacksRef.current.onMediaCommandUpdated(command);
+      }
+    });
+
+    connection.on('MediaStatusUpdated', (status) => {
+      if (callbacksRef.current.onMediaStatusUpdated) {
+        callbacksRef.current.onMediaStatusUpdated(status);
+      }
+    });
+
     // 11. Eventos de Dispositivos ESP32 (Local Show Mode — ADR-029)
     ['DeviceRegistered', 'DeviceReady', 'DeviceHeartbeat', 'DeviceStatusChanged', 'DeviceDisconnected', 'DeviceStatusUpdated'].forEach((evtName) => {
       connection.on(evtName, (data) => {
@@ -301,6 +319,32 @@ export function useSignalR({
     }
   }, []);
 
+  const sendMediaCommand = useCallback(async (command) => {
+    const conn = connectionRef.current;
+    if (!conn || conn.state !== 'Connected') {
+      return { ok: false, error: 'SignalR desconectado' };
+    }
+    try {
+      await conn.invoke('SendMediaCommand', command);
+      return { ok: true };
+    } catch (err) {
+      return { ok: false, error: err?.message || 'Falha ao enviar comando de mídia' };
+    }
+  }, []);
+
+  const sendMediaStatus = useCallback(async (status) => {
+    const conn = connectionRef.current;
+    if (!conn || conn.state !== 'Connected') {
+      return { ok: false, error: 'SignalR desconectado' };
+    }
+    try {
+      await conn.invoke('SendMediaStatus', status);
+      return { ok: true };
+    } catch (err) {
+      return { ok: false, error: err?.message || 'Falha ao publicar status da mídia' };
+    }
+  }, []);
+
   return {
     connectionStatus,
     connectionError,
@@ -308,6 +352,8 @@ export function useSignalR({
     reconnectVersion,
     setBackendUrl: handleBackendUrlChange,
     sendStandbyCameraPose,
+    sendMediaCommand,
+    sendMediaStatus,
   };
 }
 

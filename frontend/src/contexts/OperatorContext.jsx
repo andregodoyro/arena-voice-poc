@@ -46,6 +46,8 @@ export function OperatorProvider({ children }) {
   const [eventsList, setEventsList] = useState([]);
   const [pitchState, setPitchState] = useState(null);
   const [experienceState, setExperienceState] = useState(null);
+  const [mediaCommand, setMediaCommand] = useState(null);
+  const [mediaStatus, setMediaStatus] = useState(null);
   const [standbyCameraPose, setStandbyCameraPose] = useState(null);
   const [standbyCameraAck, setStandbyCameraAck] = useState({ status: 'idle', seq: 0, at: null, error: null });
   const [rounds, setRounds] = useState([]);
@@ -494,6 +496,16 @@ export function OperatorProvider({ children }) {
     setStandbyCameraAck({ status: 'applied', seq, at: Date.now(), error: null });
   }, []);
 
+  const handleMediaCommandUpdated = useCallback((command) => {
+    if (!command) return;
+    setMediaCommand(command);
+  }, []);
+
+  const handleMediaStatusUpdated = useCallback((status) => {
+    if (!status) return;
+    setMediaStatus(status);
+  }, []);
+
   // ── Reconexão e Resync Hardening (Milestone 2C.5.5) ──────────────────────
   const handleReconnected = useCallback(async () => {
     console.log('[OperatorContext] Reconexão detectada. Executando resync autoritativo completo...');
@@ -509,7 +521,14 @@ export function OperatorProvider({ children }) {
   }, [fetchOperationalData]);
 
   // ── Instância Única de SignalR (Milestone 2C.5.1: Foundation / 3A / 3B / 3D / 3E) ─
-  const { connectionStatus, connectionError, backendUrl, sendStandbyCameraPose: invokeStandbyCameraPose } = useSignalR({
+  const {
+    connectionStatus,
+    connectionError,
+    backendUrl,
+    sendStandbyCameraPose: invokeStandbyCameraPose,
+    sendMediaCommand,
+    sendMediaStatus,
+  } = useSignalR({
     onChairTurned: (chairId, source) => turnChair(chairId, source),
     onChairsReset: resetAllChairs,
     onCurrentProjectChanged: handleCurrentProjectChanged,
@@ -522,6 +541,8 @@ export function OperatorProvider({ children }) {
     onAudioConfigUpdated: (payload) => experienceEventBus.emit(EXPERIENCE_EVENTS.AUDIO_CONFIG_UPDATED, payload || {}, { source: 'SIGNALR' }),
     onExperienceChanged: handleExperienceChanged,
     onStandbyCameraUpdated: handleStandbyCameraUpdated,
+    onMediaCommandUpdated: handleMediaCommandUpdated,
+    onMediaStatusUpdated: handleMediaStatusUpdated,
     onReconnected: handleReconnected,
     initialBackendUrl: getBackendUrl(),
   });
@@ -539,11 +560,31 @@ export function OperatorProvider({ children }) {
 
   const pausePitchTimer = useCallback(async () => {
     const result = await pitchApi.pauseTimer();
+    if (result) {
+      setPitchState((prev) => ({
+        ...prev,
+        isPaused: result.isPaused ?? true,
+        remainingSeconds: result.remainingSeconds ?? prev?.remainingSeconds,
+        isExpired: result.isExpired ?? prev?.isExpired,
+        isVotingAllowed: result.isVotingAllowed ?? prev?.isVotingAllowed,
+        pausedAt: result.pausedAt ?? prev?.pausedAt,
+      }));
+    }
     return result;
   }, []);
 
   const resumePitchTimer = useCallback(async () => {
     const result = await pitchApi.resumeTimer();
+    if (result) {
+      setPitchState((prev) => ({
+        ...prev,
+        isPaused: result.isPaused ?? false,
+        remainingSeconds: result.remainingSeconds ?? prev?.remainingSeconds,
+        isExpired: result.isExpired ?? prev?.isExpired,
+        isVotingAllowed: result.isVotingAllowed ?? prev?.isVotingAllowed,
+        pausedAt: null,
+      }));
+    }
     return result;
   }, []);
 
@@ -659,11 +700,15 @@ export function OperatorProvider({ children }) {
 
     // Pitch Lifecycle Engine & Timers (Milestone 3B & 3C)
     pitchState,
+    mediaCommand,
+    mediaStatus,
     transitionPitch,
     resetPitch,
     pausePitchTimer,
     resumePitchTimer,
     adjustPitchTimer,
+    sendMediaCommand,
+    sendMediaStatus,
 
     // Experiência do Stage (Fase P6)
     experienceState,

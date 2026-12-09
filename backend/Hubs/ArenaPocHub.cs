@@ -29,4 +29,25 @@ public class ArenaPocHub : Hub
         var clamped = StandbyCameraBounds.Clamp(pose);
         await Clients.All.SendAsync("StandbyCameraUpdated", clamped);
     }
+
+    public async Task SendMediaCommand(MediaCommandDto command)
+    {
+        var normalized = command with
+        {
+            Action = (command.Action ?? string.Empty).Trim().ToUpperInvariant(),
+            Source = string.IsNullOrWhiteSpace(command.Source) ? "operator" : command.Source,
+            Timestamp = command.Timestamp ?? DateTimeOffset.UtcNow
+        };
+        await Clients.All.SendAsync("MediaCommandUpdated", normalized);
+    }
+
+    public async Task SendMediaStatus(MediaStatusDto status)
+    {
+        var normalized = status with
+        {
+            Origin = string.IsNullOrWhiteSpace(status.Origin) ? "stage" : status.Origin,
+            Timestamp = status.Timestamp ?? DateTimeOffset.UtcNow
+        };
+        await Clients.All.SendAsync("MediaStatusUpdated", normalized);
+    }
 }
