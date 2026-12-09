@@ -28,7 +28,7 @@ A plataforma separa com rigor quatro papéis funcionais interligados por rede lo
                       │ • ÚNICA FONTE DA VERDADE (ActiveContext)     │
                       │ • Governança de Eventos (Draft..Archived)    │
                       │ • Pitch Lifecycle Engine (6 Estágios)        │
-                      │ • Timers Autoritativos & Lockout (HTTP 409)  │
+                      │ • Regras de Acionamento por Evento (HTTP 409)│
                       │ • Round History & Result Engine              │
                       │ • Catálogo de Jurados & Alocação de Banca    │
                       │ • Hub SignalR Realtime em /hubs/arena-poc    │
@@ -82,22 +82,24 @@ O frontend é uma SPA reativa desenvolvida em **React 19**, **Vite** e **Tailwin
 
 ### 3.2. Pitch Lifecycle Engine (Milestone 3B)
 - Máquina de estados formal de 6 estágios acoplada a `ActiveContext`:
-  $$\text{Waiting (0)} \longrightarrow \text{PitchRunning (1)} \longrightarrow \text{QA (2)} \longrightarrow \text{VotingOpen (3)} \longrightarrow \text{VotingClosed (4)} \longrightarrow \text{Finished (5)}$$
-- Validação estrita de transições com rejeição `HTTP 422 Unprocessable Entity` para pulos ou etapas ilegais.
-- **Terminalidade de Finished:** O estágio `Finished` é estritamente terminal e conclui automaticamente o projeto no palco (`ProjectStatus.Completed`). O retorno para `Waiting` ocorre exclusivamente via seleção de uma nova startup.
+  `Waiting`, `PitchRunning`, `QA`, `VotingOpen`, `VotingClosed` e `Finished`.
+- `PitchRunning` é obrigatório; Q&A e Voting separado são habilitados por `PresentationRules` do evento. As transições permitidas são validadas pelo backend e configurações desabilitadas não podem ser acessadas.
+- `Finished` pode ser alcançado diretamente de `PitchRunning` ou `QA`, sem exigir Q&A ou Voting; transições inválidas retornam `HTTP 422 Unprocessable Entity`.
+- **Terminalidade de Finished:** O estágio `Finished` não aceita transições diretas e conclui automaticamente o projeto no palco (`ProjectStatus.Completed`). Uma nova rodada exige seleção de projeto ou reset explícito.
 - Endpoint `POST /api/pitch/reset`: neutraliza as 5 cadeiras para 0° e reinicia a rodada em `Waiting` mantendo o projeto atual selecionado.
 
-### 3.3. Timers Autoritativos & Voting Lockout (Milestone 3C)
+### 3.3. Timers Autoritativos & Regras de Acionamento (Milestone 3C)
 - **Timers Baseados em Timestamp:** Recálculo temporal de alta precisão ancorado em `stageStartedAt` e `totalPausedSeconds`, imune a travamentos ou perda de sincronia (*drift-free*).
 - **Ações de Tempo:** Pausar (`/pause`), Retomar (`/resume`) e Ajustar Duração (+30s, +60s, +120s via `/adjust`).
-- **Lockout Autoritativo de Votação:** Votos via hardware ESP32 ou HTTP são aceitos **exclusivamente durante o estágio `VotingOpen`**. Qualquer tentativa de voto em `Waiting`, `PitchRunning`, `QA`, `VotingClosed`, `Finished` ou enquanto o timer estiver pausado é rejeitada com **`HTTP 409 Conflict`**.
+- **Política autoritativa das cadeiras por evento:** `PresentationRules` permite configurar acionamentos em `PitchRunning`, `QA`, `VotingOpen` e `VotingClosed`, independentemente de quais fases estão habilitadas. O backend sempre bloqueia `Waiting`, `Finished`, cronômetro expirado e, por padrão, cronômetro pausado. `LockoutEnabled` permanece apenas como campo legado, sem substituir as novas permissões.
 
 ### 3.4. Round History & Result Engine (Milestone 3D)
 - **Snapshot Imutável da Rodada:** Ao transicionar para `Finished` ou ao trocar de projeto durante um pitch em andamento, um registro histórico (`Round`) é congelado com durações, pausas, snapshot de timers e cadeiras viradas.
 - **Classificação em Dois Níveis:**
-  - `Result`: **`Approved (1)`** ($\ge 3$ cadeiras), **`Rejected (2)`** ($< 3$ cadeiras com votação aberta), **`Inconclusive (3)`** (interrompido antes de VotingOpen).
+  - `Result`: **`Approved (1)`** ($\ge 3$ cadeiras), **`Rejected (2)`** ($< 3$ cadeiras em uma apresentação concluída), **`Inconclusive (3)`** (interrompida sem conclusão normal ou sem apuração válida).
   - `ApprovalMode`: **`Unanimous (1)`** (5/5 cadeiras), **`Majority (2)`** (3-4/5 cadeiras), **`Minority (3)`** (1-2/5 cadeiras), **`None (0)`** (sem apoio ou inconclusivo).
 - **Proteção Contra Double-Fire:** A troca de projeto após uma conclusão formal nunca duplica o arquivamento da rodada no histórico.
+- Uma conclusão normal em `Finished` permite apurar o resultado mesmo quando não houve passagem por `VotingOpen`; interrupções antes de uma votação continuam `Inconclusive`.
 
 ### 3.5. Catálogo de Jurados & Alocação de Banca (Milestone 3E)
 - **Catálogo Global de Jurados (`Judge`):** Cadastro permanente de avaliadores com dados profissionais, fotos, bios, tags de especialidade e campos preventivos `IsActive` e `Email`.
@@ -128,7 +130,7 @@ O frontend é uma SPA reativa desenvolvida em **React 19**, **Vite** e **Tailwin
 | `GET` | `/api/status` | Health check de prontidão | `200 OK` |
 | `GET` | `/api/state` | Snapshot autoritativo completo (cadeiras, evento, projeto, pitch, banca) | `200 OK` |
 | `POST` | `/api/reset` | Reset autoritativo global das cadeiras para 0° | `200 OK` |
-| `POST` | `/api/chair-press` | Ingestão oficial de voto de cadeira (ESP32 ou operador) com Lockout 409 | `200 OK` / `409 Conflict` |
+| `POST` | `/api/chair-press` | Acionamento oficial de cadeira (ESP32 ou operador), validado por PresentationRules | `200 OK` / `409 Conflict` |
 | `POST` | `/api/support` | Alias de compatibilidade com acionamento legado | `200 OK` / `409 Conflict` |
 | `GET` | `/api/events` | Lista catálogo de eventos com filtro opcional `?status=` | `200 OK` |
 | `GET` | `/api/events/{id}` | Detalhes de um evento específico | `200 OK` / `404 Not Found` |

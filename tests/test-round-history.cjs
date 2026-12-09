@@ -125,6 +125,10 @@ async function run() {
         votingDurationSeconds: 30,
         lockoutEnabled: true,
       },
+      presentationRules: {
+        allowChairPressDuringPitch: true,
+        allowChairPressDuringVotingOpen: true,
+      },
     });
     assert(createEvt.status === 201, 'POST /api/events cria evento 3D com HTTP 201');
     dynamicEventId = createEvt.body?.id;
@@ -138,6 +142,7 @@ async function run() {
       'Projeto Minority (2/5)',
       'Projeto Rejected (0/5)',
       'Projeto Inconclusive (Interrompido)',
+      'Projeto Encerramento Direto',
     ];
 
     for (let i = 0; i < projectTitles.length; i++) {
@@ -267,8 +272,8 @@ async function run() {
     console.log('\n[7] Cenário 6: Resultado Inconclusive & Arquivamento na Troca de Projeto');
     await request('POST', `/api/projects/${dynamicProjectIds[4]}/select`);
     await request('POST', '/api/pitch/transition', { targetStage: 'PitchRunning' });
-    // Interrompe apresentação durante fala (sem abrir votação) trocando para Projeto 1
-    const switchRes = await request('POST', `/api/projects/${dynamicProjectIds[0]}/select`);
+    // Interrompe apresentação durante fala (sem abrir votação) trocando para o projeto do encerramento direto
+    const switchRes = await request('POST', `/api/projects/${dynamicProjectIds[5]}/select`);
     assert(switchRes.status === 200, 'Troca de projeto realizada durante pitch ativo');
 
     const lastRound5 = await request('GET', '/api/rounds/last');
@@ -277,6 +282,23 @@ async function run() {
     assert(lastRound5.body?.resultCode === 3, 'ResultCode = 3 (Inconclusive)');
     assert(lastRound5.body?.approvalMode === 'None', 'ApprovalMode = None');
     assert(lastRound5.body?.lastStageReached === 'PitchRunning', 'LastStageReached reflete estágio em que foi interrompido');
+
+    // =========================================================================
+    // 8. CONCLUSÃO DIRETA SEM QA OU VOTINGOPEN
+    // =========================================================================
+    console.log('\n[8] Conclusão direta de PitchRunning para Finished');
+    const directPitchStart = await request('POST', '/api/pitch/transition', { targetStage: 'PitchRunning' });
+    assert(directPitchStart.status === 200, 'PitchRunning inicia apresentação com fluxo abreviado');
+    const directPitchChair = await request('POST', '/api/chair-press', { chairId: 1 });
+    assert(directPitchChair.status === 200, 'Cadeira pode ser acionada durante PitchRunning conforme configuração');
+    const directFinish = await request('POST', '/api/pitch/transition', { targetStage: 'Finished' });
+    assert(directFinish.status === 200, 'PitchRunning pode transitar diretamente para Finished');
+
+    const directRound = await request('GET', '/api/rounds/last');
+    assert(directRound.body?.projectId === dynamicProjectIds[5], 'Rodada direta pertence ao projeto selecionado');
+    assert(directRound.body?.result === 'Rejected', 'Conclusão direta calcula resultado em vez de Inconclusive');
+    assert(directRound.body?.turnedChairCount === 1, 'Apuração direta preserva os acionamentos das cadeiras');
+    assert(directRound.body?.lastStageReached === 'Finished', 'Rodada direta registra Finished como estágio final');
 
     // =========================================================================
     // 8. CONSULTA DE HISTÓRICO: FILTROS E BUSCA POR ID
@@ -289,7 +311,7 @@ async function run() {
 
     const eventRounds = await request('GET', `/api/rounds?eventId=${dynamicEventId}`);
     assert(eventRounds.status === 200, 'GET /api/rounds?eventId retorna HTTP 200');
-    assert(eventRounds.body?.length === 5, 'Filtro por eventId retorna exatamente as 5 rodadas do evento de teste');
+    assert(eventRounds.body?.length === 6, 'Filtro por eventId retorna as 6 rodadas do evento de teste');
     assert(eventRounds.body.every(r => r.eventId === dynamicEventId), 'Todas as rodadas retornadas pertencem ao evento');
 
     const firstRoundId = eventRounds.body[0]?.id;

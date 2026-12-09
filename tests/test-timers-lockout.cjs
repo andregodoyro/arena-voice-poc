@@ -140,6 +140,12 @@ async function run() {
         votingDurationSeconds: 25,
         lockoutEnabled: true,
       },
+      presentationRules: {
+        allowChairPressDuringPitch: true,
+        allowChairPressDuringQa: false,
+        allowChairPressDuringVotingOpen: true,
+        allowChairPressWhilePaused: false,
+      },
     };
 
     const createEvtRes = await request('POST', '/api/events', eventPayload);
@@ -185,7 +191,7 @@ async function run() {
     // =========================================================================
     // 3. LOCKOUT NO ESTÁGIO PITCH RUNNING (HTTP 409 CONFLICT) & DTO DE TEMPO
     // =========================================================================
-    console.log('\n[3] Transição para PitchRunning, Cálculo Temporal e Lockout');
+    console.log('\n[3] Transição para PitchRunning, Cálculo Temporal e Permissão por Fase');
     const toRunning = await request('POST', '/api/pitch/transition', { targetStage: 'PitchRunning' });
     assert(toRunning.status === 200, 'Transição para PitchRunning retorna HTTP 200');
     assert(toRunning.body?.durationSeconds === 150, 'Duração do timer alocada para 150s (configurada no evento)');
@@ -193,7 +199,8 @@ async function run() {
     assert(toRunning.body?.isVotingAllowed === false, 'PitchRunning define isVotingAllowed = false');
 
     const pressRunning = await request('POST', '/api/chair-press', { chairId: 2 });
-    assert(pressRunning.status === 409, 'Acionamento de cadeira durante fala do pitch (PitchRunning) rejeitado com HTTP 409');
+    assert(pressRunning.status === 200, 'Permissão de PitchRunning prevalece independentemente do Lockout legado');
+    assert(pressRunning.body?.accepted === true, 'Cadeira acionada durante PitchRunning');
 
     // =========================================================================
     // 4. PAUSA E RETOMADA DO CRONÔMETRO (PAUSE / RESUME)
@@ -251,13 +258,13 @@ async function run() {
     assert(pressVote1.status === 200, 'Cadeira 1 acionada em VotingOpen aceita com HTTP 200 OK');
     assert(pressVote1.body?.accepted === true, 'accepted = true');
     assert(pressVote1.body?.alreadyTurned === false, 'Primeiro acionamento: alreadyTurned = false');
-    assert(pressVote1.body?.activeCount === 1, 'Placar de cadeiras viradas: 1/5');
+    assert(pressVote1.body?.activeCount === 2, 'Placar inclui a cadeira já acionada durante Pitch: 2/5');
 
     // 7.2 Idempotência de clique repetido
     const pressVote1Repeat = await request('POST', '/api/chair-press', { chairId: 1 });
     assert(pressVote1Repeat.status === 200, 'Clique repetido na cadeira 1 retorna HTTP 200');
     assert(pressVote1Repeat.body?.alreadyTurned === true, 'Idempotência confirmada: alreadyTurned = true');
-    assert(pressVote1Repeat.body?.activeCount === 1, 'Placar preservado em 1/5 sem duplicar');
+    assert(pressVote1Repeat.body?.activeCount === 2, 'Repetição preserva o placar em 2/5 sem duplicar');
 
     // 7.3 Bloqueio de voto em pausa durante VotingOpen
     await request('POST', '/api/pitch/timer/pause');
@@ -268,19 +275,23 @@ async function run() {
     // =========================================================================
     // 8. TESTE DE ESTRESSE DE CONCORRÊNCIA MULTITHREAD (PARALLEL ESP32 SIMULATION)
     // =========================================================================
-    console.log('\n[8] Teste de Estresse de Concorrência (5 Disparos Simultâneos via Promise.all)');
+    console.log('\n[8] Teste de Estresse de Concorrência (3 Disparos Simultâneos via Promise.all)');
     const parallelResponses = await Promise.all([
-      request('POST', '/api/chair-press', { chairId: 2 }),
       request('POST', '/api/chair-press', { chairId: 3 }),
       request('POST', '/api/chair-press', { chairId: 4 }),
       request('POST', '/api/chair-press', { chairId: 5 }),
     ]);
 
     const allSuccessful = parallelResponses.every(r => r.status === 200 && r.body?.accepted === true);
-    assert(allSuccessful, 'Todos os 4 acionamentos simultâneos responderam com HTTP 200 OK sem falha de concorrência');
+    assert(allSuccessful, 'Os 3 acionamentos simultâneos responderam com HTTP 200 OK sem falha de concorrência');
 
     const stateFull = await request('GET', '/api/state');
     assert(stateFull.body?.activeCount === 5, 'Placar final consolidou com precisão 5 de 5 cadeiras viradas');
+
+    const expireTimer = await request('POST', '/api/pitch/timer/adjust', { seconds: -1000 });
+    assert(expireTimer.status === 200, 'Ajuste do cronômetro até zero é aceito');
+    const pressExpired = await request('POST', '/api/chair-press', { chairId: 1 });
+    assert(pressExpired.status === 409, 'Acionamento permanece bloqueado quando o cronômetro chega a 00:00');
 
     // =========================================================================
     // 9. INTEGRAÇÃO REALTIME SIGNALR PARA TIMERS

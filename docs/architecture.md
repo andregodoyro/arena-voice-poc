@@ -52,7 +52,7 @@ Stage Screen (Telão Público 3D — Keynote Arena + Hero Showcase Wall — Thre
    - **Única fonte oficial da verdade** de todo o ecossistema;
    - Mantém e orquestra o `ActiveContext` thread-safe em memória via `ArenaProjectStore`;
    - Controla as máquinas de estados de Eventos (5 estados) e de Pitch (6 estágios);
-   - Implementa o **Lockout Autoritativo**: bloqueia fisicamente votos de cadeiras fora de `VotingOpen` ou durante pausas com `HTTP 409 Conflict`;
+   - Aplica a `PresentationPolicy` autoritativa por evento para transições e acionamento de cadeiras;
    - Processa o **Result Engine**: calcula o resultado formal da rodada em dois níveis (`Result` e `ApprovalMode`);
    - Emite deltas em broadcast em tempo real através do Hub SignalR (`/hubs/arena-poc`).
 
@@ -108,29 +108,32 @@ stateDiagram-v2
 
 ### 2.3. Pitch Lifecycle Engine (Máquina de Estados da Apresentação)
 
-Cada apresentação de startup transiciona através de 6 estágios formais estritos:
+Cada apresentação utiliza 6 estágios formais. `PitchRunning` é obrigatório; a configuração `PresentationRules` do evento decide se Q&A e Voting separado estão habilitados:
 
 ```mermaid
 stateDiagram-v2
     [*] --> Waiting: Seleção de Projeto no Palco
     Waiting --> PitchRunning: Início da Apresentação
-    PitchRunning --> QA: Sessão de Perguntas da Banca
-    PitchRunning --> VotingOpen: Votação Direta
+    PitchRunning --> QA: Se Q&A habilitado
+    PitchRunning --> VotingOpen: Se Voting separado habilitado
+    PitchRunning --> Finished: Encerramento direto
     PitchRunning --> Waiting: Reinício / Cancelamento
-    QA --> VotingOpen: Abertura da Janela de Voto
+    QA --> VotingOpen: Se Voting separado habilitado
+    QA --> Finished: Encerramento direto
     QA --> PitchRunning: Retorno para Pitch
     VotingOpen --> VotingClosed: Fechamento dos Votos
-    VotingOpen --> QA: Reabertura de Perguntas
+    VotingOpen --> QA: Se Q&A habilitado
+    VotingOpen --> Finished: Se Voting separado desabilitado
     VotingClosed --> Finished: Conclusão da Rodada & Arquivamento
     VotingClosed --> VotingOpen: Reabertura Excepcional de Voto
     Finished --> [*]: Estado Estritamente Terminal
 ```
 
-- **Rejeição Autoritativa (HTTP 422 Unprocessable Entity):** Qualquer tentativa de pular etapas não autorizadas pela matriz de transição é rejeitada pelo backend sem alterar o estado.
-- **Estado Terminal (`Finished`):** Uma vez em `Finished`, nenhuma transição direta é aceita. O retorno para `Waiting` ocorre exclusivamente via seleção de um novo projeto no palco (`POST /api/projects/{id}/select`).
+- **Rejeição Autoritativa (HTTP 422 Unprocessable Entity):** As transições são validadas no backend contra as `PresentationRules` do evento; etapas desabilitadas são rejeitadas sem alterar o estado.
+- **Estado Terminal (`Finished`):** Uma vez em `Finished`, nenhuma transição direta é aceita. Uma nova rodada começa por seleção de projeto ou reset explícito.
 - **Conclusão Automática:** Ao atingir `Finished`, o projeto ativo recebe automaticamente o status `ProjectStatus.Completed` e tem seu timestamp `PresentationEndedAt` gravado.
 
-### 2.4. Pitch Timers & Lockout Autoritativo
+### 2.4. Pitch Timers & Regras Autoritativas de Acionamento
 
 A dinâmica de contagem de tempo e bloqueio de acionamentos opera de forma autoritativa e sincronizada:
 
@@ -140,10 +143,8 @@ A dinâmica de contagem de tempo e bloqueio de acionamentos opera de forma autor
    Tanto o cockpit do operador quanto o telão 3D utilizam tickers locais sincronizados ancorados em `remainingSeconds` e calibrados via eventos SignalR `PitchTimerUpdated` e `PitchStageChanged`.
 3. **Ajustes Dinâmicos em Tempo Real:**
    O operador pode pausar, retomar ou adicionar tempo extra (+30s, +60s, +120s) a qualquer momento através de endpoints dedicados (`POST /api/pitch/pause`, `resume`, `adjust`).
-4. **Lockout Físico e Digital (HTTP 409 Conflict):**
-   O acionamento de cadeiras (`POST /api/chair-press`) é rigorosamente filtrado pelo backend:
-   - Se `PitchStage == VotingOpen` e `!IsPaused`: o voto é aceito (`HTTP 200 OK`), a cadeira vira e o evento `ChairTurned` é emitido.
-   - Em qualquer outro estágio (`Waiting`, `PitchRunning`, `QA`, `VotingClosed`, `Finished`) ou com o timer pausado: a requisição é rejeitada com `HTTP 409 Conflict` (`{ accepted: false, error: "..." }`). O hardware recebe resposta de bloqueio e nenhuma mutação de estado ocorre.
+4. **Permissões de Acionamento das Cadeiras (HTTP 409 Conflict):**
+   O backend avalia as permissões independentes por fase em `PresentationRules`: Pitch, Q&A, VotingOpen e VotingClosed. É obrigatório haver evento e projeto ativos. `Waiting`, `Finished` e cronômetro expirado são sempre bloqueados; uma pausa também bloqueia por padrão, salvo permissão explícita. `LockoutEnabled` é mantido para compatibilidade, mas não substitui estas regras.
 
 ### 2.5. Round History & Result Engine
 
@@ -153,7 +154,7 @@ Ao concluir a rodada de apresentação (transição para `Finished` ou fechament
   1. `Result`:
      - `Approved`: 3 ou mais votos favoráveis ($\ge 60\%$ da banca de 5 cadeiras);
      - `Rejected`: 2 ou menos votos favoráveis ($< 60\%$ da banca);
-     - `Inconclusive`: Condições atípicas de encerramento sem apuração regular.
+     - `Inconclusive`: Interrupção sem conclusão normal ou sem apuração válida.
   2. `ApprovalMode`:
      - `Unanimous`: 5 votos favoráveis (100% de apoio);
      - `Majority`: 3 ou 4 votos favoráveis (maioria qualificada/simples);
@@ -181,7 +182,7 @@ A plataforma formaliza a segregação canônica entre **Avaliador** (identidade 
 
 ## 3. Fluxos de Sequência Auditados
 
-### 3.1. Acionamento de Voto com Lockout Autoritativo
+### 3.1. Acionamento de Cadeira com Regras Autoritativas
 
 ```mermaid
 sequenceDiagram
@@ -189,7 +190,7 @@ sequenceDiagram
     actor Avaliador as Avaliador / Banca
     participant ESP as ESP32 / Botão Físico
     participant API as Backend (Minimal API)
-    participant Engine as Lockout Guard & Store
+    participant Engine as PresentationPolicy & Store
     participant Hub as SignalR Hub (/hubs/arena-poc)
     participant Stage as Telão Público (/stage)
     participant OP as Cockpit Operador (/operator)
@@ -198,13 +199,13 @@ sequenceDiagram
     Note over ESP: Debounce 50ms (Hardware)
     ESP->>API: POST /api/chair-press {"chairId": 1}
     
-    API->>Engine: Valida cadeira (1..5) e estado do pitch
+    API->>Engine: Valida cadeira, evento/projeto, fase, pausa e expiração
     
-    alt PitchStage != VotingOpen OU IsPaused == true
-        Engine-->>API: Rejeição por Lockout
-        API-->>ESP: 409 Conflict {"accepted": false, "error": "Votação bloqueada"}
+    alt Evento/projeto inativo OU fase negada OU pausa/expiração bloqueia
+        Engine-->>API: Rejeição pela regra configurada
+        API-->>ESP: 409 Conflict {"accepted": false, "error": "..."}
         Note over ESP: LED indica rejeição / sem giro
-    else PitchStage == VotingOpen E IsPaused == false
+    else Regra permite acionamento
         Engine->>Engine: chairStates[1] = true
         Engine-->>API: Voto Aceito
         API-->>ESP: 200 OK {"accepted": true, "chairId": 1}
@@ -257,7 +258,7 @@ sequenceDiagram
 
 | Grupo | Método | Endpoint | Descrição / Regra de Negócio |
 | :--- | :--- | :--- | :--- |
-| **Cadeiras** | `POST` | `/api/chair-press` | Acionamento oficial de cadeira com bloqueio por lockout (`409 Conflict` fora de `VotingOpen`). |
+| **Cadeiras** | `POST` | `/api/chair-press` | Acionamento oficial de cadeira validado pela política de fase do evento (`409 Conflict` quando negado). |
 | | `POST` | `/api/support` | Alias de compatibilidade para protótipos de hardware legados (`seatNumber`). |
 | | `POST` | `/api/reset` | Reset autoritativo zerando as 5 cadeiras para 0° e emitindo `ChairsReset`. |
 | **Sistema** | `GET` | `/api/state` | Snapshot completo de hidratação (cadeiras, evento ativo, projeto ativo, pitch, banca). |
@@ -384,7 +385,7 @@ Conforme estabelecido na decisão arquitetural [ADR-028: Firmware Architecture &
                      │     ASP.NET Core (.NET 10 Minimal API)       │
                      │             Binds em 0.0.0.0:5000            │
                      ├──────────────────────────────────────────────┤
-                     │ • Lockout Autoritativo (VotingOpen? / 409)   │
+                     │ • PresentationRules por fase/evento (409)    │
                      │ • Audit Trail (audit_events com ms e IP)     │
                      │ • Persistência ACID (turned_chairs int[])    │
                      │ • Hub SignalR Realtime (/hubs/arena-poc)     │

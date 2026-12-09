@@ -292,6 +292,18 @@ public class PostgresArenaProjectStore : IArenaProjectStore
                     _lastCheckpointAt = session.LastCheckpointAt;
                 }
 
+                _hasReachedVoting = session.PitchStage is PitchStage.VotingOpen or PitchStage.VotingClosed or PitchStage.Finished;
+                var finishedStageStartedAt = session.PitchStageStartedAt.GetValueOrDefault();
+                _isCurrentRoundArchived = session.PitchStage == PitchStage.Finished &&
+                    _currentEventId != null &&
+                    _currentProjectId != null &&
+                    session.PitchStageStartedAt.HasValue &&
+                    context.RoundHistoryEntries.AsNoTracking().Any(round =>
+                        round.EventId == _currentEventId &&
+                        round.ProjectId == _currentProjectId &&
+                        round.LastStageReached == PitchStage.Finished &&
+                        round.ArchivedAt >= finishedStageStartedAt);
+
                 // 2b. Restaura Experiência do Stage e política de Standby (P6.2)
                 _activeExperienceId = ExperienceCatalog.IsValidExperienceId(session.ActiveExperienceId)
                     ? ExperienceCatalog.NormalizeExperienceId(session.ActiveExperienceId)
@@ -1723,7 +1735,10 @@ public class PostgresArenaProjectStore : IArenaProjectStore
         }
     }
 
-    private Round? ArchiveCurrentRoundInternal(ArenaDbContext context, string reason)
+    private Round? ArchiveCurrentRoundInternal(
+        ArenaDbContext context,
+        string reason,
+        bool presentationCompleted = false)
     {
         if (_currentProjectId == null || _currentEventId == null) return null;
 
@@ -1737,7 +1752,7 @@ public class PostgresArenaProjectStore : IArenaProjectStore
         RoundResult result;
         RoundApprovalMode approvalMode;
 
-        if (!_hasReachedVoting && _pitchStage != PitchStage.VotingOpen && _pitchStage != PitchStage.VotingClosed && _pitchStage != PitchStage.Finished)
+        if (!_hasReachedVoting && !presentationCompleted)
         {
             result = RoundResult.Inconclusive;
             approvalMode = RoundApprovalMode.None;
@@ -1807,6 +1822,13 @@ public class PostgresArenaProjectStore : IArenaProjectStore
     {
         lock (_contextLock)
         {
+            Event? currentEvent = null;
+            if (_currentEventId != null)
+            {
+                using var context = _contextFactory.CreateDbContext();
+                currentEvent = context.Events.AsNoTracking().FirstOrDefault(e => e.Id == _currentEventId);
+            }
+
             double elapsed = 0.0;
             if (_pitchStageStartedAt.HasValue && _pitchStage != PitchStage.Waiting)
             {
@@ -1830,7 +1852,7 @@ public class PostgresArenaProjectStore : IArenaProjectStore
                 _isTimerPaused,
                 isExpired,
                 isVotingAllowed,
-                GetAllowedTransitions(_pitchStage),
+                PresentationPolicy.GetAllowedTransitions(_pitchStage, currentEvent?.PresentationRules),
                 _recoveredFromCrash,
                 _interruptedStage,
                 _recoveredAt,
@@ -1872,7 +1894,12 @@ public class PostgresArenaProjectStore : IArenaProjectStore
                 );
             }
 
-            if (!IsValidTransition(_pitchStage, targetStage))
+            using var context = _contextFactory.CreateDbContext();
+            var currentEvent = _currentEventId == null
+                ? null
+                : context.Events.AsNoTracking().FirstOrDefault(e => e.Id == _currentEventId);
+
+            if (!PresentationPolicy.IsValidTransition(_pitchStage, targetStage, currentEvent?.PresentationRules))
             {
                 return new PitchTransitionResult(
                     Success: false,
@@ -1892,8 +1919,6 @@ public class PostgresArenaProjectStore : IArenaProjectStore
             _totalPausedSeconds = 0.0;
             _lastUpdated = DateTimeOffset.UtcNow;
 
-            using var context = _contextFactory.CreateDbContext();
-            var currentEvent = context.Events.AsNoTracking().FirstOrDefault(e => e.Id == _currentEventId);
             var timers = currentEvent?.Timers ?? new TimerConfig();
 
             _stageDurationSeconds = targetStage switch
@@ -1921,7 +1946,7 @@ public class PostgresArenaProjectStore : IArenaProjectStore
 
                 if (!_isCurrentRoundArchived)
                 {
-                    archivedRound = ArchiveCurrentRoundInternal(context, "Finished");
+                    archivedRound = ArchiveCurrentRoundInternal(context, "Finished", presentationCompleted: true);
                 }
                 context.SaveChanges();
                 if (archivedRound != null)
@@ -2194,32 +2219,6 @@ public class PostgresArenaProjectStore : IArenaProjectStore
         return Math.Max(0, _stageDurationSeconds - elapsed);
     }
 
-    private static IReadOnlyList<string> GetAllowedTransitions(PitchStage current) => current switch
-    {
-        PitchStage.Waiting => new[] { nameof(PitchStage.PitchRunning) },
-        PitchStage.PitchRunning => new[] { nameof(PitchStage.QA), nameof(PitchStage.VotingOpen), nameof(PitchStage.Waiting) },
-        PitchStage.QA => new[] { nameof(PitchStage.VotingOpen), nameof(PitchStage.PitchRunning) },
-        PitchStage.VotingOpen => new[] { nameof(PitchStage.VotingClosed), nameof(PitchStage.QA) },
-        PitchStage.VotingClosed => new[] { nameof(PitchStage.Finished), nameof(PitchStage.VotingOpen) },
-        PitchStage.Finished => Array.Empty<string>(),
-        _ => Array.Empty<string>()
-    };
-
-    private static bool IsValidTransition(PitchStage from, PitchStage to) => (from, to) switch
-    {
-        (PitchStage.Waiting, PitchStage.PitchRunning) => true,
-        (PitchStage.PitchRunning, PitchStage.QA) => true,
-        (PitchStage.PitchRunning, PitchStage.VotingOpen) => true,
-        (PitchStage.PitchRunning, PitchStage.Waiting) => true,
-        (PitchStage.QA, PitchStage.VotingOpen) => true,
-        (PitchStage.QA, PitchStage.PitchRunning) => true,
-        (PitchStage.VotingOpen, PitchStage.VotingClosed) => true,
-        (PitchStage.VotingOpen, PitchStage.QA) => true,
-        (PitchStage.VotingClosed, PitchStage.Finished) => true,
-        (PitchStage.VotingClosed, PitchStage.VotingOpen) => true,
-        _ => false
-    };
-
     // =========================================================================
     // 8. CADEIRAS DA ARENA & LOCKOUT (Persistência Fora do Lock Principal)
     // =========================================================================
@@ -2231,24 +2230,36 @@ public class PostgresArenaProjectStore : IArenaProjectStore
         }
 
         using var context = _contextFactory.CreateDbContext();
-        var currentEvent = context.Events.AsNoTracking().FirstOrDefault(e => e.Id == _currentEventId);
-        var lockoutEnabled = currentEvent?.Timers.LockoutEnabled ?? false;
 
         ActiveSessionSnapshot? snapshotToPersist = null;
         ChairPressResult result;
 
         lock (_contextLock)
         {
-            if (lockoutEnabled)
-            {
-                var remaining = CalculateRemainingSeconds();
-                var isExpired = _stageDurationSeconds > 0 && remaining <= 0;
-                var isVotingAllowed = _pitchStage == PitchStage.VotingOpen && !_isTimerPaused && !isExpired;
+            var currentEvent = _currentEventId == null
+                ? null
+                : context.Events.AsNoTracking().FirstOrDefault(e => e.Id == _currentEventId);
+            var currentProject = _currentProjectId == null
+                ? null
+                : context.Projects.AsNoTracking().FirstOrDefault(p => p.Id == _currentProjectId);
+            var isTimedStage = _pitchStage is PitchStage.PitchRunning or PitchStage.QA or PitchStage.VotingOpen;
+            var isExpired = isTimedStage && CalculateRemainingSeconds() <= 0;
+            var denialReason = PresentationPolicy.GetChairPressDenialReason(
+                currentEvent?.PresentationRules,
+                _pitchStage,
+                currentEvent is not null &&
+                    currentEvent.Id == _currentEventId &&
+                    currentEvent.Status == EventStatus.Active,
+                currentProject is not null &&
+                    currentProject.Id == _currentProjectId &&
+                    currentProject.Status == ProjectStatus.Current &&
+                    currentProject.EventId == currentEvent?.Id,
+                _isTimerPaused,
+                isExpired);
 
-                if (!isVotingAllowed)
-                {
-                    return new ChairPressResult(false, true, false, false, chairId, GetActiveChairCount(), "Votação bloqueada (Lockout ativo).");
-                }
+            if (denialReason != null)
+            {
+                return new ChairPressResult(false, true, false, false, chairId, GetActiveChairCount(), denialReason);
             }
 
             if (_chairStates[chairId])

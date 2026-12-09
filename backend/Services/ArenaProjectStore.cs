@@ -594,34 +594,15 @@ public class ArenaProjectStore : IArenaProjectStore
         lock (_contextLock)
         {
             var now = DateTimeOffset.UtcNow;
-            double elapsed;
-            if (_pitchStageStartedAt.HasValue)
-            {
-                if (_isTimerPaused && _timerPausedAt.HasValue)
-                {
-                    elapsed = Math.Max(0.0, (_timerPausedAt.Value - _pitchStageStartedAt.Value).TotalSeconds - _totalPausedSeconds);
-                }
-                else
-                {
-                    elapsed = Math.Max(0.0, (now - _pitchStageStartedAt.Value).TotalSeconds - _totalPausedSeconds);
-                }
-            }
-            else
-            {
-                elapsed = 0.0;
-            }
-
-            double remaining = _stageDurationSeconds > 0
-                ? Math.Max(0.0, _stageDurationSeconds - elapsed)
-                : 0.0;
-
+            double elapsed = CalculateElapsedSeconds(now);
+            double remaining = CalculateRemainingSeconds(now);
             bool isExpired = _stageDurationSeconds > 0 && remaining <= 0.0;
 
             var currentEvent = GetCurrentEvent();
             bool lockoutActive = currentEvent?.Timers?.LockoutEnabled ?? false;
             bool isVotingAllowed = !lockoutActive || (_pitchStage == PitchStage.VotingOpen && !_isTimerPaused);
 
-            var allowed = GetAllowedTransitions(_pitchStage);
+            var allowed = PresentationPolicy.GetAllowedTransitions(_pitchStage, currentEvent?.PresentationRules);
 
             return new PitchStateDto(
                 _currentProjectId,
@@ -656,6 +637,8 @@ public class ArenaProjectStore : IArenaProjectStore
                 );
             }
 
+            var currentEvent = GetCurrentEvent();
+
             if (_pitchStage == PitchStage.Finished)
             {
                 return new PitchTransitionResult(
@@ -668,7 +651,7 @@ public class ArenaProjectStore : IArenaProjectStore
                 );
             }
 
-            if (!IsValidTransition(_pitchStage, targetStage))
+            if (!PresentationPolicy.IsValidTransition(_pitchStage, targetStage, currentEvent?.PresentationRules))
             {
                 return new PitchTransitionResult(
                     Success: false,
@@ -690,7 +673,6 @@ public class ArenaProjectStore : IArenaProjectStore
             }
 
             // Determina a duração alocada com base no TimerConfig do evento ativo
-            var currentEvent = GetCurrentEvent();
             var timerConfig = currentEvent?.Timers ?? new TimerConfig();
             _stageDurationSeconds = targetStage switch
             {
@@ -715,7 +697,7 @@ public class ArenaProjectStore : IArenaProjectStore
 
                 if (!_isCurrentRoundArchived)
                 {
-                    archivedOnFinish = ArchiveCurrentRoundInternal("Finished");
+                    archivedOnFinish = ArchiveCurrentRoundInternal("Finished", presentationCompleted: true);
                 }
             }
 
@@ -844,14 +826,25 @@ public class ArenaProjectStore : IArenaProjectStore
             }
 
             var currentEvent = GetCurrentEvent();
-            bool lockoutActive = currentEvent?.Timers?.LockoutEnabled ?? false;
+            var currentProject = GetCurrentProject();
+            var now = DateTimeOffset.UtcNow;
+            var isTimedStage = _pitchStage is PitchStage.PitchRunning or PitchStage.QA or PitchStage.VotingOpen;
+            var isExpired = isTimedStage && CalculateRemainingSeconds(now) <= 0.0;
+            var denialReason = PresentationPolicy.GetChairPressDenialReason(
+                currentEvent?.PresentationRules,
+                _pitchStage,
+                currentEvent is not null &&
+                    currentEvent.Id == _currentEventId &&
+                    currentEvent.Status == EventStatus.Active,
+                currentProject is not null &&
+                    currentProject.Id == _currentProjectId &&
+                    currentProject.Status == ProjectStatus.Current &&
+                    currentProject.EventId == currentEvent?.Id,
+                _isTimerPaused,
+                isExpired);
 
-            if (lockoutActive && (_pitchStage != PitchStage.VotingOpen || _isTimerPaused))
+            if (denialReason != null)
             {
-                var reason = _isTimerPaused
-                    ? "Votação temporariamente suspensa (cronômetro pausado)."
-                    : $"Votação bloqueada: o estágio atual é '{_pitchStage}' (votos permitidos exclusivamente em 'VotingOpen').";
-
                 return new ChairPressResult(
                     Success: false,
                     IsLocked: true,
@@ -859,7 +852,7 @@ public class ArenaProjectStore : IArenaProjectStore
                     AlreadyTurned: _chairStates.TryGetValue(chairId, out var turned) && turned,
                     ChairId: chairId,
                     ActiveCount: GetActiveChairCount(),
-                    ErrorMessage: reason
+                    ErrorMessage: denialReason
                 );
             }
 
@@ -902,7 +895,7 @@ public class ArenaProjectStore : IArenaProjectStore
         }
     }
 
-    private Round? ArchiveCurrentRoundInternal(string reason)
+    private Round? ArchiveCurrentRoundInternal(string reason, bool presentationCompleted = false)
     {
         // Proteção explícita contra double-fire: arquiva cada rodada no máximo 1 vez
         if (_isCurrentRoundArchived)
@@ -934,8 +927,7 @@ public class ArenaProjectStore : IArenaProjectStore
         RoundResult result;
         RoundApprovalMode approvalMode;
 
-        bool hadValidVoting = _hasReachedVoting || _pitchStage >= PitchStage.VotingOpen;
-        if (!hadValidVoting)
+        if (!_hasReachedVoting && !presentationCompleted)
         {
             result = RoundResult.Inconclusive;
             approvalMode = RoundApprovalMode.None;
@@ -1040,31 +1032,21 @@ public class ArenaProjectStore : IArenaProjectStore
         }
     }
 
-    private static IReadOnlyList<string> GetAllowedTransitions(PitchStage stage) => stage switch
+    private double CalculateElapsedSeconds(DateTimeOffset now)
     {
-        PitchStage.Waiting => new[] { nameof(PitchStage.PitchRunning) },
-        PitchStage.PitchRunning => new[] { nameof(PitchStage.QA), nameof(PitchStage.VotingOpen), nameof(PitchStage.Waiting) },
-        PitchStage.QA => new[] { nameof(PitchStage.VotingOpen), nameof(PitchStage.PitchRunning) },
-        PitchStage.VotingOpen => new[] { nameof(PitchStage.VotingClosed), nameof(PitchStage.QA) },
-        PitchStage.VotingClosed => new[] { nameof(PitchStage.Finished), nameof(PitchStage.VotingOpen) },
-        PitchStage.Finished => Array.Empty<string>(),
-        _ => Array.Empty<string>()
-    };
+        if (!_pitchStageStartedAt.HasValue)
+        {
+            return 0.0;
+        }
 
-    private static bool IsValidTransition(PitchStage from, PitchStage to) => (from, to) switch
-    {
-        (PitchStage.Waiting, PitchStage.PitchRunning) => true,
-        (PitchStage.PitchRunning, PitchStage.QA) => true,
-        (PitchStage.PitchRunning, PitchStage.VotingOpen) => true,
-        (PitchStage.PitchRunning, PitchStage.Waiting) => true,
-        (PitchStage.QA, PitchStage.VotingOpen) => true,
-        (PitchStage.QA, PitchStage.PitchRunning) => true,
-        (PitchStage.VotingOpen, PitchStage.VotingClosed) => true,
-        (PitchStage.VotingOpen, PitchStage.QA) => true,
-        (PitchStage.VotingClosed, PitchStage.Finished) => true,
-        (PitchStage.VotingClosed, PitchStage.VotingOpen) => true,
-        _ => false
-    };
+        var referenceTime = _isTimerPaused && _timerPausedAt.HasValue ? _timerPausedAt.Value : now;
+        return Math.Max(0.0, (referenceTime - _pitchStageStartedAt.Value).TotalSeconds - _totalPausedSeconds);
+    }
+
+    private double CalculateRemainingSeconds(DateTimeOffset now) =>
+        _stageDurationSeconds > 0
+            ? Math.Max(0.0, _stageDurationSeconds - CalculateElapsedSeconds(now))
+            : 0.0;
 
     public IReadOnlyList<Judge> GetAllJudges(bool includeInactive = false)
     {

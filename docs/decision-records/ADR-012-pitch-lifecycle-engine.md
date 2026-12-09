@@ -30,7 +30,7 @@ Implementação de uma **máquina de estados formal de 6 estágios** (`PitchStag
 Waiting (0)      → projeto selecionado no palco, aguardando início
 PitchRunning (1) → startup apresentando ao vivo
 QA (2)           → sessão de perguntas e respostas da banca
-VotingOpen (3)   → janela oficial de votação — único estágio que aceita votos
+VotingOpen (3)   → janela opcional de votação separada
 VotingClosed (4) → votação encerrada, aguardando resultado
 Finished (5)     → apresentação concluída, estado TERMINAL
 ```
@@ -38,9 +38,9 @@ Finished (5)     → apresentação concluída, estado TERMINAL
 ### Matriz de Transições Válidas
 ```
 Waiting      → PitchRunning
-PitchRunning → QA, VotingOpen, Waiting
-QA           → VotingOpen, PitchRunning
-VotingOpen   → VotingClosed, QA
+PitchRunning → QA (se habilitado), VotingOpen (se habilitado), Finished, Waiting
+QA           → VotingOpen (se habilitado), PitchRunning, Finished
+VotingOpen   → VotingClosed, QA (se habilitado), Finished (se Voting estiver desabilitado)
 VotingClosed → Finished, VotingOpen
 Finished     → (nenhuma transição direta é permitida)
 ```
@@ -50,7 +50,7 @@ Qualquer tentativa de transição fora dessa matriz retorna `HTTP 422 Unprocessa
 ### Estado Terminal `Finished`
 `Finished` é o único estágio que não aceita nenhuma transição direta. O design é deliberado:
 - **Protege a integridade do resultado:** Ao atingir `Finished`, o Result Engine é invocado e a rodada é arquivada como snapshot imutável. Permitir retransição após o arquivamento criaria inconsistências entre o histórico registrado e o estado atual.
-- **Força reinicialização explícita:** O retorno para `Waiting` ocorre **exclusivamente** via `POST /api/projects/{id}/select`, garantindo que o operador escolha conscientemente o próximo projeto antes de reiniciar o ciclo.
+- **Força reinicialização explícita:** `Finished` não aceita transição direta; seleção de projeto ou reset explícito reinicia o ciclo.
 - **Aciona subsistemas downstream automaticamente:** A transição para `Finished` dispara automaticamente `ProjectStatus → Completed` (com `PresentationEndedAt` gravado) e a invocação do Result Engine & Round History (3D).
 
 ### Seleção de Projeto como Reset Implícito
@@ -71,12 +71,12 @@ O endpoint `POST /api/pitch/transition` aceita strings de estágio normalizadas 
 
 ### Positivas
 - **Rastreabilidade operacional completa:** O operador sempre sabe em qual estágio a apresentação está e quais ações são permitidas.
-- **Fundação para lockout e result engine:** `VotingOpen` é o único estágio autorizado para aceitar votos (3C). `Finished` é o gatilho do Result Engine (3D).
+- **Fundação para política e result engine:** `PresentationRules` configura as fases e permissões das cadeiras por evento. `Finished` é o gatilho do Result Engine (3D).
 - **Prevenção de erros humanos:** Transições inválidas são rejeitadas com `HTTP 422` antes de qualquer mutação de estado.
 - **Auditoria de estágios percorridos:** `RoundHistoryEntry` registra a sequência de estágios vividos pela apresentação.
 
 ### Negativas / Desafios
-- O operador deve seguir a sequência válida de estágios — não é possível pular etapas arbitrariamente.
+- O operador só pode utilizar caminhos autorizados pelas regras do evento; etapas desabilitadas são rejeitadas.
 - O estado `Finished` terminal pode causar confusão inicial: o operador precisa selecionar explicitamente um novo projeto, não apenas clicar em "reiniciar pitch".
 
 ## Alternativas Consideradas
@@ -94,6 +94,15 @@ O endpoint `POST /api/pitch/transition` aceita strings de estágio normalizadas 
 - O estado terminal `Finished` é o ponto de encontro entre o ciclo operacional (3B) e os subsistemas analíticos (3D, 3E), tornando a fronteira entre eles precisa e auditável.
 
 ## Impacto Futuro
-- **ADR-013 (Timers & Lockout):** `VotingOpen` é a referência canônica que o lockout verifica para aceitar ou rejeitar acionamentos de cadeiras.
+- **ADR-013 (Timers & Lockout):** Os timers continuam por estágio; as permissões das cadeiras são determinadas pelas `PresentationRules` e não por uma fase única.
 - **ADR-014 (Round History):** A transição para `Finished` é o gatilho do arquivamento imutável da rodada.
 - **Fase 4 (Scorecards):** Scorecards individuais de jurados serão coletados entre `VotingOpen` e `VotingClosed`, aproveitando o estágio canônico como janela de coleta.
+
+## Atualização — PresentationRules (Blocos B+C)
+
+As regras abaixo substituem as referências anteriores a uma sequência obrigatória e ao lockout exclusivo em `VotingOpen`:
+
+- `PitchRunning` permanece obrigatório. `QA` e o estágio separado de Voting são opcionais por evento; o backend rejeita transições para etapas desabilitadas.
+- `Finished` pode ser alcançado diretamente de `PitchRunning` ou `QA`. Uma conclusão normal pode ser apurada sem passagem por `VotingOpen`; interrupções sem conclusão continuam `Inconclusive`.
+- As permissões de acionamento de cadeiras são independentes da habilitação e sequência das fases. O backend exige evento e projeto ativos, sempre bloqueia `Waiting`, `Finished` e cronômetro expirado, e bloqueia a pausa por padrão. `LockoutEnabled` permanece legado e não substitui `PresentationRules`.
+- `Finished` continua sem transições diretas; seleção de projeto e reset explícito permanecem operações de reinicialização distintas da máquina de estados.

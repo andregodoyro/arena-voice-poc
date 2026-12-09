@@ -128,6 +128,9 @@ async function run() {
         secondaryColor: '#ffffff',
         tagline: 'Lifecycle Validation Arena',
       },
+      presentationRules: {
+        allowChairPressDuringVotingOpen: true,
+      },
     };
 
     const createEvtRes = await request('POST', '/api/events', eventPayload);
@@ -392,6 +395,39 @@ async function run() {
     } else {
       console.log('  [SKIP] Teste SignalR ignorado (módulo não disponível no runner).');
     }
+
+    // =========================================================================
+    // 11. CONFIGURAÇÃO DE FASES OPCIONAIS E ENCERRAMENTO DIRETO
+    // =========================================================================
+    console.log('\n[11] Fases opcionais e encerramento direto');
+    const votingOnlyRules = await request('PUT', `/api/events/${dynamicEventId}`, {
+      presentationRules: { enableQa: false, enableVotingStage: true },
+    });
+    assert(votingOnlyRules.status === 200, 'Configuração de Voting sem Q&A persistida');
+
+    await request('POST', '/api/pitch/transition', { targetStage: 'PitchRunning' });
+    const votingOnlyState = await request('GET', '/api/pitch/state');
+    assert(!votingOnlyState.body?.allowedTransitions?.includes('QA'), 'QA não aparece quando desabilitado');
+    assert(votingOnlyState.body?.allowedTransitions?.includes('VotingOpen'), 'VotingOpen permanece disponível sem Q&A');
+    const disabledQa = await request('POST', '/api/pitch/transition', { targetStage: 'QA' });
+    assert(disabledQa.status === 422, 'Transição para Q&A rejeitada quando desabilitada');
+    const skipQa = await request('POST', '/api/pitch/transition', { targetStage: 'VotingOpen' });
+    assert(skipQa.status === 200, 'Pitch pode avançar diretamente para VotingOpen');
+    await request('POST', '/api/pitch/transition', { targetStage: 'VotingClosed' });
+    await request('POST', '/api/pitch/reset');
+
+    const noOptionalStagesRules = await request('PUT', `/api/events/${dynamicEventId}`, {
+      presentationRules: { enableQa: false, enableVotingStage: false },
+    });
+    assert(noOptionalStagesRules.status === 200, 'Configuração sem Q&A e Voting persistida');
+    await request('POST', '/api/pitch/transition', { targetStage: 'PitchRunning' });
+    const noOptionalStagesState = await request('GET', '/api/pitch/state');
+    assert(!noOptionalStagesState.body?.allowedTransitions?.includes('QA'), 'QA segue indisponível');
+    assert(!noOptionalStagesState.body?.allowedTransitions?.includes('VotingOpen'), 'VotingOpen não aparece quando desabilitado');
+    const disabledVoting = await request('POST', '/api/pitch/transition', { targetStage: 'VotingOpen' });
+    assert(disabledVoting.status === 422, 'Transição para VotingOpen rejeitada quando desabilitada');
+    const directFinish = await request('POST', '/api/pitch/transition', { targetStage: 'Finished' });
+    assert(directFinish.status === 200, 'Pitch pode encerrar diretamente sem Q&A ou Voting separado');
 
   } catch (err) {
     console.error('\nErro inesperado durante a execução da suíte:', err);

@@ -109,3 +109,11 @@ Cada evento armazena uma `TimerConfig` com durações padrão por estágio (ex: 
 - **Fase 4 (Scorecards):** A janela de coleta de scorecards individuais pode ser delimitada pelo cronômetro do estágio `VotingOpen`.
 - **Fase 6 (Experiência Cênica):** Efeitos sonoros e visuais (alerta dos últimos 10s, gongo de encerramento) serão ancorados nos limiares de `remainingSeconds` já disponíveis no payload de `PitchTimerUpdated`.
 - **Firmware ESP32:** O protocolo de feedback LED já está documentado em `docs/hardware.md`: `HTTP 200 OK` → double-blink (aceito), `HTTP 409 Conflict` → sem double-blink (lockout).
+
+## Atualização — PresentationRules (Blocos B+C)
+
+A descrição de lockout acima registra o comportamento original e foi substituída para o acionamento das cadeiras:
+
+- `PresentationRules` do evento define, independentemente do fluxo de fases, em quais estágios o backend pode aceitar acionamentos e se a pausa permite acionamentos.
+- O backend continua sendo a autoridade e exige evento e projeto ativos. `Waiting`, `Finished` e cronômetro expirado são sempre bloqueados; `isPaused` bloqueia por padrão e só pode ser liberado pela regra adicional de pausa junto com a permissão da fase.
+- `LockoutEnabled` permanece para compatibilidade, mas não controla mais a autorização de acionamento. O contrato HTTP e o firmware ESP32 não mudam.
