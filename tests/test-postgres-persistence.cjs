@@ -91,6 +91,15 @@ async function runTests() {
         qaDurationSeconds: 90,
         votingDurationSeconds: 45,
         lockoutEnabled: true
+      },
+      presentationRules: {
+        enableQa: false,
+        enableVotingStage: false,
+        allowChairPressDuringPitch: true,
+        allowChairPressDuringQa: false,
+        allowChairPressDuringVotingOpen: true,
+        allowChairPressDuringVotingClosed: false,
+        allowChairPressWhilePaused: false
       }
     };
 
@@ -103,6 +112,13 @@ async function runTests() {
     assert(getEventRes.status === 200, `Leitura de evento por Id retorna HTTP 200`);
     assert(getEventRes.data.title === newEventPayload.title, `Título persistido coincide no PostgreSQL`);
     assert(getEventRes.data.branding.primaryColor === '#845EC2', `Branding Owned Type persistido corretamente`);
+    assert(
+      getEventRes.data.presentationRules?.enableQa === false &&
+      getEventRes.data.presentationRules?.enableVotingStage === false &&
+      getEventRes.data.presentationRules?.allowChairPressDuringPitch === true &&
+      getEventRes.data.presentationRules?.allowChairPressDuringVotingOpen === true,
+      `PresentationRules Owned Type persiste e é recuperado do PostgreSQL`
+    );
 
     // ⚠️ Ativar o evento de teste ANTES de criar projetos (API vincula projetos ao evento ativo)
     const activateRes = await request('POST', `/api/events/${createdEvent.id}/activate`);
@@ -123,6 +139,9 @@ async function runTests() {
         qaDurationSeconds: 120,
         votingDurationSeconds: 30,
         lockoutEnabled: true
+      },
+      presentationRules: {
+        allowChairPressDuringVotingClosed: true
       }
     };
     const updateEventRes = await request('PUT', `/api/events/${createdEvent.id}`, updateEventPayload);
@@ -130,6 +149,13 @@ async function runTests() {
 
     const getUpdatedEventRes = await request('GET', `/api/events/${createdEvent.id}`);
     assert(getUpdatedEventRes.data.title === updateEventPayload.title, `Título atualizado persistido no PostgreSQL`);
+    assert(
+      getUpdatedEventRes.data.presentationRules?.enableQa === false &&
+      getUpdatedEventRes.data.presentationRules?.enableVotingStage === false &&
+      getUpdatedEventRes.data.presentationRules?.allowChairPressDuringVotingOpen === true &&
+      getUpdatedEventRes.data.presentationRules?.allowChairPressDuringVotingClosed === true,
+      `Update parcial de PresentationRules preserva os demais campos no PostgreSQL`
+    );
 
     // -------------------------------------------------------------------------
     // 2. PROJETOS (Create, Read, Update)

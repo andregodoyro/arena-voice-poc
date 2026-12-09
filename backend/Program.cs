@@ -1065,7 +1065,7 @@ app.MapGet("/api/events/current", (IArenaProjectStore store) =>
         : Results.NotFound(new { error = "Nenhum evento ativo encontrado." });
 });
 
-// PUT /api/events/current — Atualiza metadados, branding ou timers do evento ativo
+// PUT /api/events/current — Atualiza metadados e configurações do evento ativo
 app.MapPut("/api/events/current", async (UpdateEventDto dto, IArenaProjectStore store, IHubContext<ArenaPocHub> hubContext) =>
 {
     var currentEvent = store.GetCurrentEvent();
@@ -1130,6 +1130,20 @@ app.MapPut("/api/events/current", async (UpdateEventDto dto, IArenaProjectStore 
                 ? dto.Timers.VotingDurationSeconds.Value
                 : currentEvent.Timers.VotingDurationSeconds,
             LockoutEnabled = dto.Timers.LockoutEnabled ?? currentEvent.Timers.LockoutEnabled
+        };
+    }
+
+    if (dto.PresentationRules != null)
+    {
+        currentEvent.PresentationRules = new PresentationRules
+        {
+            EnableQa = dto.PresentationRules.EnableQa ?? currentEvent.PresentationRules.EnableQa,
+            EnableVotingStage = dto.PresentationRules.EnableVotingStage ?? currentEvent.PresentationRules.EnableVotingStage,
+            AllowChairPressDuringPitch = dto.PresentationRules.AllowChairPressDuringPitch ?? currentEvent.PresentationRules.AllowChairPressDuringPitch,
+            AllowChairPressDuringQa = dto.PresentationRules.AllowChairPressDuringQa ?? currentEvent.PresentationRules.AllowChairPressDuringQa,
+            AllowChairPressDuringVotingOpen = dto.PresentationRules.AllowChairPressDuringVotingOpen ?? currentEvent.PresentationRules.AllowChairPressDuringVotingOpen,
+            AllowChairPressDuringVotingClosed = dto.PresentationRules.AllowChairPressDuringVotingClosed ?? currentEvent.PresentationRules.AllowChairPressDuringVotingClosed,
+            AllowChairPressWhilePaused = dto.PresentationRules.AllowChairPressWhilePaused ?? currentEvent.PresentationRules.AllowChairPressWhilePaused
         };
     }
 
@@ -1229,6 +1243,18 @@ app.MapPost("/api/events", (CreateEventDto dto, IArenaProjectStore store) =>
             QaDurationSeconds = dto.Timers?.QaDurationSeconds ?? 120,
             VotingDurationSeconds = dto.Timers?.VotingDurationSeconds ?? 30,
             LockoutEnabled = dto.Timers?.LockoutEnabled ?? true
+        },
+        PresentationRules = dto.PresentationRules is null
+            ? new PresentationRules()
+            : new PresentationRules
+            {
+                EnableQa = dto.PresentationRules.EnableQa ?? true,
+                EnableVotingStage = dto.PresentationRules.EnableVotingStage ?? true,
+                AllowChairPressDuringPitch = dto.PresentationRules.AllowChairPressDuringPitch ?? true,
+                AllowChairPressDuringQa = dto.PresentationRules.AllowChairPressDuringQa ?? false,
+                AllowChairPressDuringVotingOpen = dto.PresentationRules.AllowChairPressDuringVotingOpen ?? false,
+                AllowChairPressDuringVotingClosed = dto.PresentationRules.AllowChairPressDuringVotingClosed ?? false,
+                AllowChairPressWhilePaused = dto.PresentationRules.AllowChairPressWhilePaused ?? false
         }
     };
 
@@ -1236,7 +1262,7 @@ app.MapPost("/api/events", (CreateEventDto dto, IArenaProjectStore store) =>
     return Results.Created($"/api/events/{created.Id}", created);
 }).RequireAuthorization(EndpointSecurityExtensions.PolicyOperatorOrAdmin);
 
-// PUT /api/events/{id} — Atualiza evento específico
+// PUT /api/events/{id} — Atualiza evento específico e suas configurações
 app.MapPut("/api/events/{id}", async (string id, UpdateEventDto dto, IArenaProjectStore store, IHubContext<ArenaPocHub> hubContext) =>
 {
     var evt = store.GetEventById(id);
@@ -1316,6 +1342,20 @@ app.MapPut("/api/events/{id}", async (string id, UpdateEventDto dto, IArenaProje
                 ? dto.Timers.VotingDurationSeconds.Value
                 : evt.Timers.VotingDurationSeconds,
             LockoutEnabled = dto.Timers.LockoutEnabled ?? evt.Timers.LockoutEnabled
+        };
+    }
+
+    if (dto.PresentationRules != null)
+    {
+        evt.PresentationRules = new PresentationRules
+        {
+            EnableQa = dto.PresentationRules.EnableQa ?? evt.PresentationRules.EnableQa,
+            EnableVotingStage = dto.PresentationRules.EnableVotingStage ?? evt.PresentationRules.EnableVotingStage,
+            AllowChairPressDuringPitch = dto.PresentationRules.AllowChairPressDuringPitch ?? evt.PresentationRules.AllowChairPressDuringPitch,
+            AllowChairPressDuringQa = dto.PresentationRules.AllowChairPressDuringQa ?? evt.PresentationRules.AllowChairPressDuringQa,
+            AllowChairPressDuringVotingOpen = dto.PresentationRules.AllowChairPressDuringVotingOpen ?? evt.PresentationRules.AllowChairPressDuringVotingOpen,
+            AllowChairPressDuringVotingClosed = dto.PresentationRules.AllowChairPressDuringVotingClosed ?? evt.PresentationRules.AllowChairPressDuringVotingClosed,
+            AllowChairPressWhilePaused = dto.PresentationRules.AllowChairPressWhilePaused ?? evt.PresentationRules.AllowChairPressWhilePaused
         };
     }
 

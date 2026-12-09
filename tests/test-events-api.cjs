@@ -121,6 +121,30 @@ async function run() {
     assert(getById.status === 200, `GET /api/events/${defaultEvtId} retorna 200`);
     assert(getById.body?.id === defaultEvtId, 'ID do evento retornado confere');
 
+    const legacyOpenEvent = await request('GET', '/api/events/evt-demo-day-2026');
+    assert(
+      legacyOpenEvent.status === 200 &&
+      legacyOpenEvent.body?.timers?.lockoutEnabled === false &&
+      legacyOpenEvent.body?.presentationRules?.allowChairPressDuringPitch === true &&
+      legacyOpenEvent.body?.presentationRules?.allowChairPressDuringQa === true &&
+      legacyOpenEvent.body?.presentationRules?.allowChairPressDuringVotingOpen === true &&
+      legacyOpenEvent.body?.presentationRules?.allowChairPressDuringVotingClosed === true &&
+      legacyOpenEvent.body?.presentationRules?.allowChairPressWhilePaused === true,
+      'Evento legado com LockoutEnabled=false mantém permissões equivalentes nas fases ativas'
+    );
+
+    const legacyLockedEvent = await request('GET', '/api/events/evt-hackathon-ferrolab');
+    assert(
+      legacyLockedEvent.status === 200 &&
+      legacyLockedEvent.body?.timers?.lockoutEnabled === true &&
+      legacyLockedEvent.body?.presentationRules?.allowChairPressDuringPitch === false &&
+      legacyLockedEvent.body?.presentationRules?.allowChairPressDuringQa === false &&
+      legacyLockedEvent.body?.presentationRules?.allowChairPressDuringVotingOpen === true &&
+      legacyLockedEvent.body?.presentationRules?.allowChairPressDuringVotingClosed === false &&
+      legacyLockedEvent.body?.presentationRules?.allowChairPressWhilePaused === false,
+      'Evento legado com LockoutEnabled=true mantém permissão somente em VotingOpen'
+    );
+
     const notFound = await request('GET', '/api/events/id-inexistente-xyz');
     assert(notFound.status === 404, 'GET /api/events/inexistente retorna HTTP 404');
 
@@ -148,6 +172,16 @@ async function run() {
     assert(validNewEvent.status === 201, 'POST /api/events cria evento válido com HTTP 201 Created');
     assert(validNewEvent.body?.id?.startsWith('evt-'), 'Novo evento recebe ID gerado com prefixo evt-');
     assert(validNewEvent.body?.status === 0, 'Novo evento inicia em status Draft (0)');
+    assert(
+      validNewEvent.body?.presentationRules?.enableQa === true &&
+      validNewEvent.body?.presentationRules?.enableVotingStage === true &&
+      validNewEvent.body?.presentationRules?.allowChairPressDuringPitch === true &&
+      validNewEvent.body?.presentationRules?.allowChairPressDuringQa === false &&
+      validNewEvent.body?.presentationRules?.allowChairPressDuringVotingOpen === false &&
+      validNewEvent.body?.presentationRules?.allowChairPressDuringVotingClosed === false &&
+      validNewEvent.body?.presentationRules?.allowChairPressWhilePaused === false,
+      'Novo evento recebe defaults de apresentação aprovados'
+    );
     const createdEventId = validNewEvent.body.id;
 
     // ── 5. Atualização de Evento (PUT /api/events/{id}) ───────────────────
@@ -159,11 +193,27 @@ async function run() {
 
     const updateRes = await request('PUT', `/api/events/${createdEventId}`, {
       title: 'GreenTech Global Challenge 2027',
-      status: 1 // Pronto (Ready)
+      status: 1, // Pronto (Ready)
+      presentationRules: {
+        enableQa: false,
+        allowChairPressDuringVotingClosed: true
+      }
     });
     assert(updateRes.status === 200, 'PUT /api/events/{id} atualiza metadados com sucesso (HTTP 200)');
     assert(updateRes.body?.title === 'GreenTech Global Challenge 2027', 'Título atualizado com sucesso');
     assert(updateRes.body?.status === 1, 'Status migrado para Ready (1)');
+    const persistedEvent = await request('GET', `/api/events/${createdEventId}`);
+    assert(
+      persistedEvent.status === 200 &&
+      persistedEvent.body?.presentationRules?.enableQa === false &&
+      persistedEvent.body?.presentationRules?.enableVotingStage === true &&
+      persistedEvent.body?.presentationRules?.allowChairPressDuringPitch === true &&
+      persistedEvent.body?.presentationRules?.allowChairPressDuringQa === false &&
+      persistedEvent.body?.presentationRules?.allowChairPressDuringVotingOpen === false &&
+      persistedEvent.body?.presentationRules?.allowChairPressDuringVotingClosed === true &&
+      persistedEvent.body?.presentationRules?.allowChairPressWhilePaused === false,
+      'Regras atualizadas são lidas novamente do store'
+    );
 
     // ── 6. Duplicação de Evento (POST /api/events/{id}/duplicate) ─────────
     console.log('\n[6/8] Testando duplicação de evento...');
@@ -172,6 +222,10 @@ async function run() {
     assert(duplicateRes.body?.title.includes('(Cópia)'), 'Evento duplicado recebe sufixo (Cópia)');
     assert(duplicateRes.body?.status === 0, 'Evento duplicado inicia como Draft (0)');
     assert(duplicateRes.body?.branding?.primaryColor === '#2a9d8f', 'Branding cênico é preservado na cópia');
+    assert(
+      JSON.stringify(duplicateRes.body?.presentationRules) === JSON.stringify(persistedEvent.body?.presentationRules),
+      'Evento duplicado preserva as regras de apresentação'
+    );
     const duplicatedId = duplicateRes.body.id;
 
     // ── 7. Ativação Não-Destrutiva (POST /api/events/{id}/activate) ───────

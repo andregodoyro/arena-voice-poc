@@ -44,6 +44,18 @@ public class EventConfiguration : IEntityTypeConfiguration<Event>
             t.Property(p => p.LockoutEnabled).HasColumnName("lockout_enabled").IsRequired();
         });
 
+        // Owned Type: PresentationRules
+        builder.OwnsOne(e => e.PresentationRules, r =>
+        {
+            r.Property(p => p.EnableQa).HasColumnName("enable_qa").IsRequired();
+            r.Property(p => p.EnableVotingStage).HasColumnName("enable_voting_stage").IsRequired();
+            r.Property(p => p.AllowChairPressDuringPitch).HasColumnName("allow_chair_press_during_pitch").IsRequired();
+            r.Property(p => p.AllowChairPressDuringQa).HasColumnName("allow_chair_press_during_qa").IsRequired();
+            r.Property(p => p.AllowChairPressDuringVotingOpen).HasColumnName("allow_chair_press_during_voting_open").IsRequired();
+            r.Property(p => p.AllowChairPressDuringVotingClosed).HasColumnName("allow_chair_press_during_voting_closed").IsRequired();
+            r.Property(p => p.AllowChairPressWhilePaused).HasColumnName("allow_chair_press_while_paused").IsRequired();
+        });
+
         // Relacionamentos 1:N
         builder.HasMany<Project>()
             .WithOne()

@@ -498,6 +498,7 @@ public class ArenaProjectStore : IArenaProjectStore
                 VotingDurationSeconds = source.Timers.VotingDurationSeconds,
                 LockoutEnabled = source.Timers.LockoutEnabled
             },
+            PresentationRules = source.PresentationRules,
             CreatedAt = DateTimeOffset.UtcNow,
             UpdatedAt = DateTimeOffset.UtcNow
         };
@@ -1238,7 +1239,8 @@ public class ArenaProjectStore : IArenaProjectStore
                 QaDurationSeconds = 120,
                 VotingDurationSeconds = 30,
                 LockoutEnabled = false // Mantém compatibilidade livre para suítes legadas do Marco 1/2
-            }
+            },
+            PresentationRules = PresentationRules.FromLegacyLockout(lockoutEnabled: false)
         };
         _events[defaultEvent.Id] = defaultEvent;
         _currentEventId = defaultEvent.Id;
@@ -1264,7 +1266,8 @@ public class ArenaProjectStore : IArenaProjectStore
                 QaDurationSeconds = 120,
                 VotingDurationSeconds = 30,
                 LockoutEnabled = true // Evento moderno 3C com Lockout estrito
-            }
+            },
+            PresentationRules = PresentationRules.FromLegacyLockout(lockoutEnabled: true)
         };
         _events[readyEvent.Id] = readyEvent;
 
@@ -1288,7 +1291,8 @@ public class ArenaProjectStore : IArenaProjectStore
                 QaDurationSeconds = 120,
                 VotingDurationSeconds = 30,
                 LockoutEnabled = true
-            }
+            },
+            PresentationRules = PresentationRules.FromLegacyLockout(lockoutEnabled: true)
         };
         _events[draftEvent.Id] = draftEvent;
 
@@ -1312,7 +1316,8 @@ public class ArenaProjectStore : IArenaProjectStore
                 QaDurationSeconds = 120,
                 VotingDurationSeconds = 30,
                 LockoutEnabled = true
-            }
+            },
+            PresentationRules = PresentationRules.FromLegacyLockout(lockoutEnabled: true)
         };
         _events[archivedEvent.Id] = archivedEvent;
 

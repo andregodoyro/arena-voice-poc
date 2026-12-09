@@ -1120,7 +1120,58 @@ namespace ArenaVoicePocBackend.Persistence.Migrations
                                 .HasForeignKey("EventId");
                         });
 
+                    b.OwnsOne("ArenaVoicePocBackend.Domain.Entities.PresentationRules", "PresentationRules", b1 =>
+                        {
+                            b1.Property<string>("EventId")
+                                .HasColumnType("character varying(64)");
+
+                            b1.Property<bool>("EnableQa")
+                                .IsRequired()
+                                .HasColumnType("boolean")
+                                .HasColumnName("enable_qa");
+
+                            b1.Property<bool>("EnableVotingStage")
+                                .IsRequired()
+                                .HasColumnType("boolean")
+                                .HasColumnName("enable_voting_stage");
+
+                            b1.Property<bool>("AllowChairPressDuringPitch")
+                                .IsRequired()
+                                .HasColumnType("boolean")
+                                .HasColumnName("allow_chair_press_during_pitch");
+
+                            b1.Property<bool>("AllowChairPressDuringQa")
+                                .IsRequired()
+                                .HasColumnType("boolean")
+                                .HasColumnName("allow_chair_press_during_qa");
+
+                            b1.Property<bool>("AllowChairPressDuringVotingOpen")
+                                .IsRequired()
+                                .HasColumnType("boolean")
+                                .HasColumnName("allow_chair_press_during_voting_open");
+
+                            b1.Property<bool>("AllowChairPressDuringVotingClosed")
+                                .IsRequired()
+                                .HasColumnType("boolean")
+                                .HasColumnName("allow_chair_press_during_voting_closed");
+
+                            b1.Property<bool>("AllowChairPressWhilePaused")
+                                .IsRequired()
+                                .HasColumnType("boolean")
+                                .HasColumnName("allow_chair_press_while_paused");
+
+                            b1.HasKey("EventId");
+
+                            b1.ToTable("events");
+
+                            b1.WithOwner()
+                                .HasForeignKey("EventId");
+                        });
+
                     b.Navigation("Branding")
+                        .IsRequired();
+
+                    b.Navigation("PresentationRules")
                         .IsRequired();
 
                     b.Navigation("Timers")

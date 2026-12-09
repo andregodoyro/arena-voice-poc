@@ -366,7 +366,8 @@ public class PostgresArenaProjectStore : IArenaProjectStore
                     QaDurationSeconds = 120,
                     VotingDurationSeconds = 30,
                     LockoutEnabled = false
-                }
+                },
+                PresentationRules = PresentationRules.FromLegacyLockout(lockoutEnabled: false)
             };
 
             var readyEvent = new Event
@@ -389,7 +390,8 @@ public class PostgresArenaProjectStore : IArenaProjectStore
                     QaDurationSeconds = 120,
                     VotingDurationSeconds = 30,
                     LockoutEnabled = true
-                }
+                },
+                PresentationRules = PresentationRules.FromLegacyLockout(lockoutEnabled: true)
             };
 
             var draftEvent = new Event
@@ -412,7 +414,8 @@ public class PostgresArenaProjectStore : IArenaProjectStore
                     QaDurationSeconds = 120,
                     VotingDurationSeconds = 30,
                     LockoutEnabled = true
-                }
+                },
+                PresentationRules = PresentationRules.FromLegacyLockout(lockoutEnabled: true)
             };
 
             var archivedEvent = new Event
@@ -435,7 +438,8 @@ public class PostgresArenaProjectStore : IArenaProjectStore
                     QaDurationSeconds = 120,
                     VotingDurationSeconds = 30,
                     LockoutEnabled = true
-                }
+                },
+                PresentationRules = PresentationRules.FromLegacyLockout(lockoutEnabled: true)
             };
 
             context.Events.AddRange(defaultEvent, readyEvent, draftEvent, archivedEvent);
@@ -958,6 +962,7 @@ public class PostgresArenaProjectStore : IArenaProjectStore
         existing.Status = evt.Status;
         existing.Branding = evt.Branding;
         existing.Timers = evt.Timers;
+        existing.PresentationRules = evt.PresentationRules;
         existing.UpdatedAt = DateTimeOffset.UtcNow;
 
         context.SaveChanges();
@@ -1194,6 +1199,7 @@ public class PostgresArenaProjectStore : IArenaProjectStore
             Status = EventStatus.Draft,
             Branding = source.Branding,
             Timers = source.Timers,
+            PresentationRules = source.PresentationRules,
             CreatedAt = DateTimeOffset.UtcNow,
             UpdatedAt = DateTimeOffset.UtcNow
         };
