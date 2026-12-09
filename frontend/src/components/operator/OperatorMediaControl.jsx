@@ -28,7 +28,15 @@ import { useOperatorContext } from '../../contexts/OperatorContext';
  * - Sincronização via BroadcastChannel ('arena_media_controls')
  */
 export function OperatorMediaControl() {
-  const { currentProject, currentEvent, pitchState } = useOperatorContext();
+  const {
+    currentProject,
+    currentEvent,
+    pitchState,
+    mediaStatus: remoteMediaStatus,
+    pausePitchTimer,
+    resumePitchTimer,
+    sendMediaCommand,
+  } = useOperatorContext();
 
   // Volume persistido ou 70% inicial
   const [volume, setVolume] = useState(() => {
@@ -57,6 +65,8 @@ export function OperatorMediaControl() {
   // Estado local para evitar jitter na timeline enquanto o operador arrasta
   const [isScrubbing, setIsScrubbing] = useState(false);
   const [scrubTime, setScrubTime] = useState(0);
+  const pendingMediaActionRef = useRef(false);
+  const mediaCommandSeqRef = useRef(0);
 
   const currentStage = pitchState?.stageName || pitchState?.stage || 'Waiting';
   const hasProject = Boolean(currentProject);
@@ -76,6 +86,38 @@ export function OperatorMediaControl() {
     : 'waiting';
 
   const isVideoActive = wallMode === 'pitch-live' && Boolean(videoUrl);
+  const isPitchTimerActive =
+    isVideoActive &&
+    typeof pitchState?.durationSeconds === 'number' &&
+    pitchState.durationSeconds > 0 &&
+    (currentStage === 'PitchRunning' || currentStage === 'QA');
+
+  useEffect(() => {
+    if (!remoteMediaStatus) return;
+    setMediaStatus((prev) => ({
+      ...prev,
+      isPlaying: Boolean(remoteMediaStatus.isPlaying),
+      currentTime: typeof remoteMediaStatus.currentTime === 'number'
+        ? remoteMediaStatus.currentTime
+        : prev.currentTime,
+      duration: typeof remoteMediaStatus.duration === 'number'
+        ? remoteMediaStatus.duration
+        : prev.duration,
+      volume: typeof remoteMediaStatus.volume === 'number'
+        ? remoteMediaStatus.volume
+        : prev.volume,
+      isMuted: Boolean(remoteMediaStatus.isMuted),
+      isEnded: Boolean(remoteMediaStatus.isEnded),
+      isAudioBlocked: Boolean(remoteMediaStatus.isAudioBlocked),
+      mediaType: remoteMediaStatus.mediaType || prev.mediaType,
+    }));
+
+    if (typeof remoteMediaStatus.volume === 'number' && !isScrubbing) {
+      const volPercent = Math.round(remoteMediaStatus.volume * 100);
+      setVolume(volPercent);
+      setIsMuted(Boolean(remoteMediaStatus.isMuted) || volPercent === 0);
+    }
+  }, [remoteMediaStatus, isScrubbing]);
 
   // Escuta atualizações de status emitidas pelo telão (HeroShowcaseWall)
   useEffect(() => {
@@ -117,25 +159,48 @@ export function OperatorMediaControl() {
     };
   }, [isScrubbing]);
 
-  const sendMediaAction = useCallback((action, payload = {}) => {
+  const sendMediaAction = useCallback(async (action, payload = {}) => {
+    if ((action === 'PLAY' || action === 'PAUSE') && pendingMediaActionRef.current) {
+      return { ok: false, error: 'Comando de mídia já pendente' };
+    }
+
     try {
+      if (action === 'PLAY' || action === 'PAUSE') {
+        pendingMediaActionRef.current = true;
+        try {
+          if (isPitchTimerActive) {
+            if (action === 'PAUSE') {
+              await pausePitchTimer();
+            } else {
+              await resumePitchTimer();
+            }
+          }
+        } finally {
+          pendingMediaActionRef.current = false;
+        }
+      }
+
       const channel = new BroadcastChannel('arena_media_controls');
       channel.postMessage({ action, ...payload });
       channel.close();
 
-      if (action === 'PLAY') {
-        setMediaStatus((prev) => ({ ...prev, isPlaying: true, isEnded: false }));
-      } else if (action === 'PAUSE') {
-        setMediaStatus((prev) => ({ ...prev, isPlaying: false }));
-      } else if (action === 'RESTART') {
-        setMediaStatus((prev) => ({ ...prev, isPlaying: true, currentTime: 0, isEnded: false }));
-      } else if (action === 'SEEK') {
-        setMediaStatus((prev) => ({ ...prev, currentTime: payload.time || 0 }));
-      }
+      const seq = ++mediaCommandSeqRef.current;
+      const remotePayload = {
+        action,
+        time: payload.time,
+        volume: payload.volume,
+        seq,
+        source: 'operator',
+        timestamp: new Date().toISOString(),
+      };
+      await sendMediaCommand(remotePayload);
+      return { ok: true, seq };
     } catch (err) {
       console.error('[OperatorMediaControl] Falha ao enviar comando de mídia:', err);
+      pendingMediaActionRef.current = false;
+      return { ok: false, error: err?.message || 'Falha ao enviar comando de mídia' };
     }
-  }, []);
+  }, [isPitchTimerActive, pausePitchTimer, resumePitchTimer, sendMediaCommand]);
 
   // ── Controle de Volume ────────────────────────────────────────────────────
   const handleVolumeChange = (newVal) => {

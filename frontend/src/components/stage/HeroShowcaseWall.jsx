@@ -5,13 +5,14 @@ import gsap from 'gsap';
 import { HERO_WALL_CONFIG } from './HeroShowcaseWall.constants';
 import { useHeroWallMedia } from '../../hooks/useHeroWallMedia';
 import { createFallbackTexture } from '../../utils/canvasTextureFallback';
+import { useOperatorContext } from '../../contexts/OperatorContext';
 
 /**
  * ScreenVideo — Subcomponente que renderiza a textura de vídeo via useVideoTexture do Drei.
  * Suporta áudio sincronizado com o vídeo, controle de volume, scrubbing/timeline e transporte ao vivo.
  * Integração bidirecional com o Cockpit do Operador via BroadcastChannel ('arena_media_controls').
  */
-function ScreenVideo({ url }) {
+function ScreenVideo({ url, isPitchPaused, isPitchMediaActive }) {
   const texture = useVideoTexture(url, {
     muted: false,
     loop: true,
@@ -19,12 +20,25 @@ function ScreenVideo({ url }) {
     crossOrigin: 'Anonymous',
     playsInline: true,
   });
+  const { mediaCommand, sendMediaStatus } = useOperatorContext();
+  const lastAppliedCommandSeqRef = useRef(0);
+  const statusSeqRef = useRef(0);
+  const lastStatusSentAtRef = useRef(0);
+  const pitchPausedRef = useRef(Boolean(isPitchPaused));
+  const pitchMediaActiveRef = useRef(Boolean(isPitchMediaActive));
+
+  useEffect(() => {
+    pitchPausedRef.current = Boolean(isPitchPaused);
+  }, [isPitchPaused]);
+
+  useEffect(() => {
+    pitchMediaActiveRef.current = Boolean(isPitchMediaActive);
+  }, [isPitchMediaActive]);
 
   useEffect(() => {
     const video = texture?.image;
     if (!video) return;
 
-    // Resgatar volume persistido da sessão ou adotar 70% como padrão de show ao vivo
     const savedVolStr = localStorage.getItem('arena_media_volume');
     const initialVolume = savedVolStr !== null ? parseFloat(savedVolStr) : 0.7;
     video.volume = Math.max(0, Math.min(1, initialVolume));
@@ -34,31 +48,31 @@ function ScreenVideo({ url }) {
     try {
       channel = new BroadcastChannel('arena_media_controls');
 
-      const notify = (extra = {}) => {
-        channel.postMessage({
-          type: 'MEDIA_STATUS',
-          isPlaying: !video.paused,
-          currentTime: video.currentTime || 0,
-          duration: video.duration || 0,
-          volume: video.muted ? 0 : video.volume,
-          isMuted: Boolean(video.muted),
-          isEnded: Boolean(video.ended),
-          mediaType: 'video',
-          ...extra,
-        });
-      };
+      const getStatus = (extra = {}) => ({
+        isPlaying: !video.paused,
+        currentTime: video.currentTime || 0,
+        duration: video.duration || 0,
+        volume: video.muted ? 0 : video.volume,
+        isMuted: Boolean(video.muted),
+        isEnded: Boolean(video.ended),
+        isAudioBlocked: Boolean(extra.isAudioBlocked),
+        mediaType: 'video',
+        origin: 'stage',
+        playerId: url,
+        seq: ++statusSeqRef.current,
+        timestamp: new Date().toISOString(),
+      });
 
-      // Tentar autoplay com som; se o navegador bloquear pela política de autoplay,
-      // continuar tocando mutado e sinalizar o Cockpit para desbloqueio com um clique.
-      const playPromise = video.play();
-      if (playPromise !== undefined) {
-        playPromise.catch((err) => {
-          console.warn('[ScreenVideo] Autoplay com áudio bloqueado pelo navegador. Iniciando mutado:', err);
-          video.muted = true;
-          video.play().catch(() => {});
-          notify({ isAudioBlocked: true });
-        });
-      }
+      const notify = (extra = {}) => {
+        const status = getStatus(extra);
+        channel.postMessage({ type: 'MEDIA_STATUS', ...status });
+
+        const now = Date.now();
+        if (extra.immediate || now - lastStatusSentAtRef.current >= 250) {
+          lastStatusSentAtRef.current = now;
+          sendMediaStatus?.(status);
+        }
+      };
 
       const handleMessage = (e) => {
         const data = e.data;
@@ -66,20 +80,20 @@ function ScreenVideo({ url }) {
 
         switch (data.action) {
           case 'PLAY':
-            video.play().catch(() => {});
+            if (!pitchPausedRef.current) video.play().catch(() => {});
             break;
           case 'PAUSE':
             video.pause();
             break;
           case 'RESTART':
             video.currentTime = 0;
-            video.play().catch(() => {});
+            if (!pitchPausedRef.current) video.play().catch(() => {});
             break;
           case 'SEEK':
             if (typeof data.time === 'number' && !isNaN(data.time)) {
               const safeTime = Math.max(0, Math.min(video.duration || 0, data.time));
               video.currentTime = safeTime;
-              notify();
+              notify({ immediate: true });
             }
             break;
           case 'VOLUME':
@@ -88,19 +102,17 @@ function ScreenVideo({ url }) {
               video.volume = vol;
               video.muted = vol === 0;
               localStorage.setItem('arena_media_volume', String(vol));
-              notify();
+              notify({ immediate: true });
             }
             break;
           case 'UNMUTE':
             video.muted = false;
-            if (video.volume === 0) {
-              video.volume = 0.7;
-            }
+            if (video.volume === 0) video.volume = 0.7;
             localStorage.setItem('arena_media_volume', String(video.volume));
-            notify({ isAudioBlocked: false });
+            notify({ immediate: true, isAudioBlocked: false });
             break;
           case 'REQUEST_STATUS':
-            notify();
+            notify({ immediate: true });
             break;
           default:
             break;
@@ -109,33 +121,131 @@ function ScreenVideo({ url }) {
 
       channel.addEventListener('message', handleMessage);
 
-      video.addEventListener('play', notify);
-      video.addEventListener('pause', notify);
-      video.addEventListener('timeupdate', notify);
-      video.addEventListener('volumechange', notify);
-      video.addEventListener('ended', notify);
-      video.addEventListener('loadedmetadata', notify);
+      const notifyImmediate = () => notify({ immediate: true });
+      const notifyTimeUpdate = () => notify();
+      video.addEventListener('play', notifyImmediate);
+      video.addEventListener('pause', notifyImmediate);
+      video.addEventListener('timeupdate', notifyTimeUpdate);
+      video.addEventListener('volumechange', notifyImmediate);
+      video.addEventListener('ended', notifyImmediate);
+      video.addEventListener('loadedmetadata', notifyImmediate);
 
-      notify();
+      notify({ immediate: true });
 
       return () => {
         video.pause();
-        video.currentTime = 0;
-        video.muted = true;
-        video.volume = 0;
-        video.removeEventListener('play', notify);
-        video.removeEventListener('pause', notify);
-        video.removeEventListener('timeupdate', notify);
-        video.removeEventListener('volumechange', notify);
-        video.removeEventListener('ended', notify);
-        video.removeEventListener('loadedmetadata', notify);
+        video.removeEventListener('play', notifyImmediate);
+        video.removeEventListener('pause', notifyImmediate);
+        video.removeEventListener('timeupdate', notifyTimeUpdate);
+        video.removeEventListener('volumechange', notifyImmediate);
+        video.removeEventListener('ended', notifyImmediate);
+        video.removeEventListener('loadedmetadata', notifyImmediate);
         channel.removeEventListener('message', handleMessage);
         channel.close();
       };
     } catch {
       // BroadcastChannel indisponível
     }
-  }, [texture]);
+  }, [texture, url, sendMediaStatus]);
+
+  useEffect(() => {
+    const video = texture?.image;
+    if (!video) return;
+
+    if (isPitchPaused || !isPitchMediaActive) {
+      if (!video.paused) video.pause();
+      return;
+    }
+
+    if (video.paused) {
+      const playPromise = video.play();
+      if (playPromise !== undefined) {
+        playPromise.catch((err) => {
+          console.warn('[ScreenVideo] Autoplay bloqueado pelo navegador. Iniciando mutado:', err);
+          video.muted = true;
+          video.play().catch(() => {});
+          const status = {
+            isPlaying: !video.paused,
+            currentTime: video.currentTime || 0,
+            duration: video.duration || 0,
+            volume: 0,
+            isMuted: true,
+            isEnded: Boolean(video.ended),
+            isAudioBlocked: true,
+            mediaType: 'video',
+            origin: 'stage',
+            playerId: url,
+            seq: ++statusSeqRef.current,
+            timestamp: new Date().toISOString(),
+          };
+          sendMediaStatus?.(status);
+        });
+      }
+    }
+  }, [texture, isPitchPaused, isPitchMediaActive]);
+
+  useEffect(() => {
+    const video = texture?.image;
+    if (!video || !mediaCommand) return;
+
+    const seq = Number(mediaCommand.seq || 0);
+    if (seq > 0 && seq <= lastAppliedCommandSeqRef.current) return;
+    if (seq > 0) lastAppliedCommandSeqRef.current = seq;
+
+    switch (String(mediaCommand.action || '').toUpperCase()) {
+      case 'PLAY':
+        if (!pitchPausedRef.current && pitchMediaActiveRef.current) {
+          video.play().catch(() => {});
+        }
+        break;
+      case 'PAUSE':
+        video.pause();
+        break;
+      case 'RESTART':
+        video.currentTime = 0;
+        if (!pitchPausedRef.current && pitchMediaActiveRef.current) {
+          video.play().catch(() => {});
+        }
+        break;
+      case 'SEEK':
+        if (typeof mediaCommand.time === 'number' && !isNaN(mediaCommand.time)) {
+          const duration = video.duration || 0;
+          video.currentTime = Math.max(0, Math.min(duration || mediaCommand.time, mediaCommand.time));
+        }
+        break;
+      case 'VOLUME':
+        if (typeof mediaCommand.volume === 'number' && !isNaN(mediaCommand.volume)) {
+          const volume = Math.max(0, Math.min(1, mediaCommand.volume));
+          video.volume = volume;
+          video.muted = volume === 0;
+          localStorage.setItem('arena_media_volume', String(volume));
+        }
+        break;
+      case 'UNMUTE':
+        video.muted = false;
+        if (video.volume === 0) video.volume = 0.7;
+        localStorage.setItem('arena_media_volume', String(video.volume));
+        break;
+      case 'REQUEST_STATUS':
+        sendMediaStatus?.({
+          isPlaying: !video.paused,
+          currentTime: video.currentTime || 0,
+          duration: video.duration || 0,
+          volume: video.muted ? 0 : video.volume,
+          isMuted: Boolean(video.muted),
+          isEnded: Boolean(video.ended),
+          isAudioBlocked: false,
+          mediaType: 'video',
+          origin: 'stage',
+          playerId: url,
+          seq: ++statusSeqRef.current,
+          timestamp: new Date().toISOString(),
+        });
+        break;
+      default:
+        break;
+    }
+  }, [mediaCommand, texture, url, sendMediaStatus]);
 
   return (
     <meshBasicMaterial
@@ -151,20 +261,30 @@ function ScreenVideo({ url }) {
  */
 function ScreenImage({ url }) {
   const texture = useTexture(url);
+  const { sendMediaStatus } = useOperatorContext();
 
   useEffect(() => {
     try {
       const channel = new BroadcastChannel('arena_media_controls');
-      channel.postMessage({
-        type: 'MEDIA_STATUS',
+      const status = {
         isPlaying: false,
         currentTime: 0,
         duration: 0,
+        volume: 0,
+        isMuted: true,
+        isEnded: false,
+        isAudioBlocked: false,
         mediaType: 'image',
-      });
+        origin: 'stage',
+        playerId: url,
+        seq: Date.now(),
+        timestamp: new Date().toISOString(),
+      };
+      channel.postMessage({ type: 'MEDIA_STATUS', ...status });
+      sendMediaStatus?.(status);
       channel.close();
     } catch {}
-  }, [url]);
+  }, [url, sendMediaStatus]);
 
   return (
     <meshBasicMaterial
@@ -180,20 +300,30 @@ function ScreenImage({ url }) {
  */
 function ScreenFallback({ label, themeColor }) {
   const texture = useMemo(() => createFallbackTexture(label, themeColor), [label, themeColor]);
+  const { sendMediaStatus } = useOperatorContext();
 
   useEffect(() => {
     try {
       const channel = new BroadcastChannel('arena_media_controls');
-      channel.postMessage({
-        type: 'MEDIA_STATUS',
+      const status = {
         isPlaying: false,
         currentTime: 0,
         duration: 0,
+        volume: 0,
+        isMuted: true,
+        isEnded: false,
+        isAudioBlocked: false,
         mediaType: 'canvas',
-      });
+        origin: 'stage',
+        playerId: 'canvas-fallback',
+        seq: Date.now(),
+        timestamp: new Date().toISOString(),
+      };
+      channel.postMessage({ type: 'MEDIA_STATUS', ...status });
+      sendMediaStatus?.(status);
       channel.close();
     } catch {}
-  }, [label, themeColor]);
+  }, [label, themeColor, sendMediaStatus]);
 
   return (
     <meshBasicMaterial
@@ -304,6 +434,9 @@ export function HeroShowcaseWall({
     />
   );
 
+  const isPitchPaused = Boolean(pitchState?.isPaused);
+  const isPitchMediaActive = wallMode === 'pitch-live';
+
   return (
     <group position={[0, 6.6, -20.6]} rotation={[0, 0, 0]}>
       {/* ── 1. Caixa Arquitetural do Telão (Shadow Box Monumental) ──────────── */}
@@ -363,7 +496,11 @@ export function HeroShowcaseWall({
         <MediaErrorBoundary resetKey={mediaCandidate.url || wallMode} fallback={fallbackView}>
           <Suspense fallback={fallbackView}>
             {mediaCandidate.type === 'video' && mediaCandidate.url ? (
-              <ScreenVideo url={mediaCandidate.url} />
+              <ScreenVideo
+                url={mediaCandidate.url}
+                isPitchPaused={isPitchPaused}
+                isPitchMediaActive={isPitchMediaActive}
+              />
             ) : mediaCandidate.type === 'image' && mediaCandidate.url ? (
               <ScreenImage url={mediaCandidate.url} />
             ) : (
