@@ -280,7 +280,7 @@ sequenceDiagram
 | | `DELETE` | `/api/projects/{id}` | Exclusão de projeto (bloqueia exclusão do projeto ativo com `409 Conflict`). |
 | | `POST` | `/api/projects/{id}/select` | Seleção autoritativa do projeto no palco com reset das cadeiras e inicialização em `Waiting`. |
 | **Uploads** | `POST` | `/api/upload` | Upload seguro de imagens/mídias (PNG, JPG, WebP, SVG até 20MB) servido em `/uploads/*`. |
-| **Pitch Lifecycle** | `GET` | `/api/pitch/state` | Consulta do estado atual da máquina de estados do pitch e transições permitidas. |
+| **Pitch Lifecycle** | `GET` | `/api/pitch/state` | Consulta do estado atual e transições permitidas; `canChairPress` e `chairPressDenialReason` descrevem a permissão efetiva de acionamento. |
 | | `POST` | `/api/pitch/transition` | Transição formal de estágio (`422 Unprocessable` para transições inválidas). |
 | | `POST` | `/api/pitch/reset` | Reinício do ciclo da apresentação para `Waiting` com neutralização de cadeiras. |
 | **Timers** | `POST` | `/api/pitch/timer/pause` | Congela a contagem do cronômetro da apresentação. |

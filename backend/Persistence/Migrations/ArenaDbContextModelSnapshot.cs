@@ -1091,6 +1091,59 @@ namespace ArenaVoicePocBackend.Persistence.Migrations
                                 .HasForeignKey("EventId");
                         });
 
+                    b.OwnsOne("ArenaVoicePocBackend.Domain.Entities.PresentationRules", "PresentationRules", b1 =>
+                        {
+                            b1.Property<string>("EventId")
+                                .HasColumnType("character varying(64)");
+
+                            b1.Property<bool>("AllowChairPressAfterTimerExpired")
+                                .HasColumnType("boolean")
+                                .HasColumnName("allow_chair_press_after_timer_expired");
+
+                            b1.Property<bool>("AllowChairPressDuringPitch")
+                                .HasColumnType("boolean")
+                                .HasColumnName("allow_chair_press_during_pitch");
+
+                            b1.Property<bool>("AllowChairPressDuringQa")
+                                .HasColumnType("boolean")
+                                .HasColumnName("allow_chair_press_during_qa");
+
+                            b1.Property<bool>("AllowChairPressDuringVotingClosed")
+                                .HasColumnType("boolean")
+                                .HasColumnName("allow_chair_press_during_voting_closed");
+
+                            b1.Property<bool>("AllowChairPressDuringVotingOpen")
+                                .HasColumnType("boolean")
+                                .HasColumnName("allow_chair_press_during_voting_open");
+
+                            b1.Property<bool>("AllowChairPressWhilePaused")
+                                .HasColumnType("boolean")
+                                .HasColumnName("allow_chair_press_while_paused");
+
+                            b1.Property<bool>("EnableQa")
+                                .HasColumnType("boolean")
+                                .HasColumnName("enable_qa");
+
+                            b1.Property<bool>("EnableVotingClosed")
+                                .HasColumnType("boolean")
+                                .HasColumnName("enable_voting_closed");
+
+                            b1.Property<bool>("EnableVotingOpen")
+                                .HasColumnType("boolean")
+                                .HasColumnName("enable_voting_open");
+
+                            b1.Property<bool>("EnableVotingStage")
+                                .HasColumnType("boolean")
+                                .HasColumnName("enable_voting_stage");
+
+                            b1.HasKey("EventId");
+
+                            b1.ToTable("events");
+
+                            b1.WithOwner()
+                                .HasForeignKey("EventId");
+                        });
+
                     b.OwnsOne("ArenaVoicePocBackend.Domain.Entities.TimerConfig", "Timers", b1 =>
                         {
                             b1.Property<string>("EventId")
@@ -1111,54 +1164,6 @@ namespace ArenaVoicePocBackend.Persistence.Migrations
                             b1.Property<int>("VotingDurationSeconds")
                                 .HasColumnType("integer")
                                 .HasColumnName("voting_duration_seconds");
-
-                            b1.HasKey("EventId");
-
-                            b1.ToTable("events");
-
-                            b1.WithOwner()
-                                .HasForeignKey("EventId");
-                        });
-
-                    b.OwnsOne("ArenaVoicePocBackend.Domain.Entities.PresentationRules", "PresentationRules", b1 =>
-                        {
-                            b1.Property<string>("EventId")
-                                .HasColumnType("character varying(64)");
-
-                            b1.Property<bool>("EnableQa")
-                                .IsRequired()
-                                .HasColumnType("boolean")
-                                .HasColumnName("enable_qa");
-
-                            b1.Property<bool>("EnableVotingStage")
-                                .IsRequired()
-                                .HasColumnType("boolean")
-                                .HasColumnName("enable_voting_stage");
-
-                            b1.Property<bool>("AllowChairPressDuringPitch")
-                                .IsRequired()
-                                .HasColumnType("boolean")
-                                .HasColumnName("allow_chair_press_during_pitch");
-
-                            b1.Property<bool>("AllowChairPressDuringQa")
-                                .IsRequired()
-                                .HasColumnType("boolean")
-                                .HasColumnName("allow_chair_press_during_qa");
-
-                            b1.Property<bool>("AllowChairPressDuringVotingOpen")
-                                .IsRequired()
-                                .HasColumnType("boolean")
-                                .HasColumnName("allow_chair_press_during_voting_open");
-
-                            b1.Property<bool>("AllowChairPressDuringVotingClosed")
-                                .IsRequired()
-                                .HasColumnType("boolean")
-                                .HasColumnName("allow_chair_press_during_voting_closed");
-
-                            b1.Property<bool>("AllowChairPressWhilePaused")
-                                .IsRequired()
-                                .HasColumnType("boolean")
-                                .HasColumnName("allow_chair_press_while_paused");
 
                             b1.HasKey("EventId");
 
@@ -1256,6 +1261,42 @@ namespace ArenaVoicePocBackend.Persistence.Migrations
                         .OnDelete(DeleteBehavior.Cascade)
                         .IsRequired();
 
+                    b.OwnsOne("ArenaVoicePocBackend.Domain.Entities.PresentationRules", "PresentationRulesSnapshot", b1 =>
+                        {
+                            b1.Property<string>("RoundId");
+
+                            b1.Property<bool>("AllowChairPressAfterTimerExpired");
+
+                            b1.Property<bool>("AllowChairPressDuringPitch");
+
+                            b1.Property<bool>("AllowChairPressDuringQa");
+
+                            b1.Property<bool>("AllowChairPressDuringVotingClosed");
+
+                            b1.Property<bool>("AllowChairPressDuringVotingOpen");
+
+                            b1.Property<bool>("AllowChairPressWhilePaused");
+
+                            b1.Property<bool>("EnableQa");
+
+                            b1.Property<bool>("EnableVotingClosed");
+
+                            b1.Property<bool>("EnableVotingOpen");
+
+                            b1.Property<bool>("EnableVotingStage");
+
+                            b1.HasKey("RoundId");
+
+                            b1.ToTable("round_history_entries");
+
+                            b1
+                                .ToJson("presentation_rules_snapshot")
+                                .HasColumnType("jsonb");
+
+                            b1.WithOwner()
+                                .HasForeignKey("RoundId");
+                        });
+
                     b.OwnsOne("ArenaVoicePocBackend.Domain.Entities.TimerConfig", "TimerConfig", b1 =>
                         {
                             b1.Property<string>("RoundId");
@@ -1279,6 +1320,8 @@ namespace ArenaVoicePocBackend.Persistence.Migrations
                             b1.WithOwner()
                                 .HasForeignKey("RoundId");
                         });
+
+                    b.Navigation("PresentationRulesSnapshot");
 
                     b.Navigation("TimerConfig")
                         .IsRequired();

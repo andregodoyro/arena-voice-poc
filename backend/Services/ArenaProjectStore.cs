@@ -199,6 +199,12 @@ public class ArenaProjectStore : IArenaProjectStore
     {
         lock (_contextLock)
         {
+            var currentEvent = GetCurrentEvent();
+            var currentProject = GetCurrentProject();
+            var isTimedStage = _pitchStage is PitchStage.PitchRunning or PitchStage.QA or PitchStage.VotingOpen;
+            var isExpired = isTimedStage &&
+                CalculateRemainingSeconds(DateTimeOffset.UtcNow) <= 0.0;
+
             return new ActiveContext
             {
                 CurrentEventId = _currentEventId,
@@ -209,6 +215,15 @@ public class ArenaProjectStore : IArenaProjectStore
                 IsPaused = _isTimerPaused,
                 PausedAt = _timerPausedAt,
                 TotalPausedSeconds = _totalPausedSeconds,
+                IsVotingAllowed =
+                    currentEvent is not null &&
+                    currentEvent.Status == EventStatus.Active &&
+                    currentProject is not null &&
+                    currentProject.Status == ProjectStatus.Current &&
+                    currentProject.EventId == currentEvent.Id &&
+                    _pitchStage == PitchStage.VotingOpen &&
+                    !_isTimerPaused &&
+                    !isExpired,
                 LastUpdated = _lastUpdated
             };
         }
@@ -219,7 +234,7 @@ public class ArenaProjectStore : IArenaProjectStore
         lock (_contextLock)
         {
             return _currentEventId != null && _events.TryGetValue(_currentEventId, out var evt)
-                ? evt
+                ? CloneEvent(evt)
                 : null;
         }
     }
@@ -289,15 +304,15 @@ public class ArenaProjectStore : IArenaProjectStore
                 return new SelectProjectResult(false, null, null, "O projeto não pertence ao evento ativo.");
             }
 
-            // Idempotência: se já é o projeto ativo, retorna sucesso e reinicializa pitch para Waiting
+            var previousStage = _pitchStage;
+            var archivedRound = ArchiveCurrentRoundIfNeeded(
+                _currentProjectId == projectId ? "ProjectRestart" : "ProjectSwitch");
+
             if (_currentProjectId == projectId)
             {
-                Round? archivedOnRestart = null;
-                if (!_isCurrentRoundArchived && _pitchStage != PitchStage.Waiting)
-                {
-                    archivedOnRestart = ArchiveCurrentRoundInternal("ProjectRestart");
-                }
-
+                nextProject.Status = ProjectStatus.Current;
+                nextProject.PresentationStartedAt = DateTimeOffset.UtcNow;
+                nextProject.UpdatedAt = DateTimeOffset.UtcNow;
                 _pitchStage = PitchStage.Waiting;
                 _pitchStageStartedAt = DateTimeOffset.UtcNow;
                 _stageDurationSeconds = 0;
@@ -306,26 +321,21 @@ public class ArenaProjectStore : IArenaProjectStore
                 _totalPausedSeconds = 0.0;
                 _isCurrentRoundArchived = false;
                 _hasReachedVoting = false;
-                _currentRoundStartedAt = DateTimeOffset.UtcNow;
-                ResetChairs();
-                _lastUpdated = DateTimeOffset.UtcNow;
-                return new SelectProjectResult(true, nextProject, null, null, archivedOnRestart);
+                _currentRoundStartedAt = NextStateTimestamp(_lastUpdated);
+                ResetChairsInternal();
+                _lastUpdated = _currentRoundStartedAt.Value;
+                return new SelectProjectResult(true, nextProject, null, null, archivedRound);
             }
 
             Project? prevProject = null;
-            Round? archivedOnSwitch = null;
 
-            // Conclui e arquiva rodada do projeto anterior, se houver e ainda não arquivada
             if (_currentProjectId != null && _projects.TryGetValue(_currentProjectId, out var prev))
             {
-                if (!_isCurrentRoundArchived)
-                {
-                    archivedOnSwitch = ArchiveCurrentRoundInternal("ProjectSwitch");
-                }
-
                 if (prev.Status == ProjectStatus.Current)
                 {
-                    prev.Status = ProjectStatus.Completed;
+                    prev.Status = previousStage == PitchStage.Finished
+                        ? ProjectStatus.Completed
+                        : ProjectStatus.Pending;
                     prev.PresentationEndedAt ??= DateTimeOffset.UtcNow;
                     prev.UpdatedAt = DateTimeOffset.UtcNow;
                     prevProject = prev;
@@ -347,11 +357,11 @@ public class ArenaProjectStore : IArenaProjectStore
             _totalPausedSeconds = 0.0;
             _isCurrentRoundArchived = false;
             _hasReachedVoting = false;
-            _currentRoundStartedAt = DateTimeOffset.UtcNow;
-            ResetChairs();
-            _lastUpdated = DateTimeOffset.UtcNow;
+            _currentRoundStartedAt = NextStateTimestamp(_lastUpdated);
+            ResetChairsInternal();
+            _lastUpdated = _currentRoundStartedAt.Value;
 
-            return new SelectProjectResult(true, nextProject, prevProject, null, archivedOnSwitch);
+            return new SelectProjectResult(true, nextProject, prevProject, null, archivedRound);
         }
     }
 
@@ -366,7 +376,7 @@ public class ArenaProjectStore : IArenaProjectStore
     }
 
     public Event? GetEventById(string eventId) =>
-        _events.TryGetValue(eventId, out var evt) ? evt : null;
+        _events.TryGetValue(eventId, out var evt) ? CloneEvent(evt) : null;
 
     public Event AddEvent(Event evt)
     {
@@ -379,13 +389,59 @@ public class ArenaProjectStore : IArenaProjectStore
         return evt;
     }
 
-    public bool UpdateEvent(Event evt)
+    public UpdateEventResult UpdateEvent(Event evt)
     {
-        if (!_events.ContainsKey(evt.Id)) return false;
-        evt.UpdatedAt = DateTimeOffset.UtcNow;
-        _events[evt.Id] = evt;
-        return true;
+        lock (_contextLock)
+        {
+            if (!_events.TryGetValue(evt.Id, out var existing))
+            {
+                return new UpdateEventResult(false, NotFound: true, ErrorMessage: "Evento não encontrado.");
+            }
+
+            if (existing.UpdatedAt != evt.UpdatedAt)
+            {
+                return new UpdateEventResult(
+                    false,
+                    Conflict: true,
+                    ErrorMessage: "O evento foi atualizado por outra operação. Recarregue-o antes de salvar.");
+            }
+
+            if (_currentEventId == evt.Id &&
+                PresentationPolicy.IsPresentationInProgress(_pitchStage) &&
+                existing.PresentationRules != evt.PresentationRules)
+            {
+                return new UpdateEventResult(
+                    false,
+                    Conflict: true,
+                    ErrorMessage: "As regras de apresentação não podem ser alteradas durante uma apresentação ativa.");
+            }
+
+            var updated = CloneEvent(evt);
+            updated.UpdatedAt = NextStateTimestamp(existing.UpdatedAt);
+            _events[evt.Id] = updated;
+            return new UpdateEventResult(true);
+        }
     }
+
+    private static DateTimeOffset NextStateTimestamp(DateTimeOffset current)
+    {
+        var now = DateTimeOffset.UtcNow;
+        return now > current ? now : current.AddMilliseconds(1);
+    }
+
+    private static Event CloneEvent(Event evt) => new()
+    {
+        Id = evt.Id,
+        Title = evt.Title,
+        Description = evt.Description,
+        ScheduledDate = evt.ScheduledDate,
+        Status = evt.Status,
+        Branding = evt.Branding with { },
+        Timers = evt.Timers with { },
+        PresentationRules = evt.PresentationRules with { },
+        CreatedAt = evt.CreatedAt,
+        UpdatedAt = evt.UpdatedAt
+    };
 
     public ActivateEventResult ActivateEvent(string eventId, EventStatus previousEventStatus = EventStatus.Ready)
     {
@@ -401,6 +457,8 @@ public class ArenaProjectStore : IArenaProjectStore
                 return new ActivateEventResult(true, targetEvent, null);
             }
 
+            var previousStage = _pitchStage;
+            var archivedRound = ArchiveCurrentRoundIfNeeded("EventActivation");
             Event? prevEvent = null;
             if (_currentEventId != null && _events.TryGetValue(_currentEventId, out var prev))
             {
@@ -410,6 +468,17 @@ public class ArenaProjectStore : IArenaProjectStore
                     prev.UpdatedAt = DateTimeOffset.UtcNow;
                     prevEvent = prev;
                 }
+            }
+
+            if (_currentProjectId != null &&
+                _projects.TryGetValue(_currentProjectId, out var previousProject) &&
+                previousProject.Status == ProjectStatus.Current)
+            {
+                previousProject.Status = previousStage == PitchStage.Finished
+                    ? ProjectStatus.Completed
+                    : ProjectStatus.Pending;
+                previousProject.PresentationEndedAt ??= DateTimeOffset.UtcNow;
+                previousProject.UpdatedAt = DateTimeOffset.UtcNow;
             }
 
             targetEvent.Status = EventStatus.Active;
@@ -423,26 +492,68 @@ public class ArenaProjectStore : IArenaProjectStore
             _isTimerPaused = false;
             _timerPausedAt = null;
             _totalPausedSeconds = 0.0;
-            ResetChairs();
-            _lastUpdated = DateTimeOffset.UtcNow;
+            _isCurrentRoundArchived = false;
+            _hasReachedVoting = false;
+            _currentRoundStartedAt = NextStateTimestamp(_lastUpdated);
+            ResetChairsInternal();
+            _lastUpdated = _currentRoundStartedAt.Value;
 
-            return new ActivateEventResult(true, targetEvent, prevEvent);
+            return new ActivateEventResult(true, targetEvent, prevEvent, ArchivedRound: archivedRound);
         }
     }
 
-    public Event? FinishEvent(string eventId)
+    public FinishEventResult FinishEvent(string eventId)
     {
         if (!_events.TryGetValue(eventId, out var evt))
         {
-            return null;
+            return new FinishEventResult(false, ErrorMessage: "Evento não encontrado.", NotFound: true);
         }
 
         lock (_contextLock)
         {
+            if (evt.Status == EventStatus.Finished && _currentEventId != eventId)
+            {
+                return new FinishEventResult(true, CloneEvent(evt));
+            }
+
+            var previousStage = _pitchStage;
+            var archivedRound = _currentEventId == eventId
+                ? ArchiveCurrentRoundIfNeeded("EventFinish")
+                : null;
+
+            if (_currentEventId == eventId &&
+                _currentProjectId != null &&
+                _projects.TryGetValue(_currentProjectId, out var activeProject) &&
+                activeProject.Status == ProjectStatus.Current)
+            {
+                activeProject.Status = previousStage == PitchStage.Finished
+                    ? ProjectStatus.Completed
+                    : ProjectStatus.Pending;
+                activeProject.PresentationEndedAt ??= DateTimeOffset.UtcNow;
+                activeProject.UpdatedAt = DateTimeOffset.UtcNow;
+            }
+
             evt.Status = EventStatus.Finished;
             evt.UpdatedAt = DateTimeOffset.UtcNow;
-            _lastUpdated = DateTimeOffset.UtcNow;
-            return evt;
+
+            if (_currentEventId == eventId)
+            {
+                _currentEventId = null;
+                _currentProjectId = null;
+                _pitchStage = PitchStage.Waiting;
+                _pitchStageStartedAt = DateTimeOffset.UtcNow;
+                _stageDurationSeconds = 0;
+                _isTimerPaused = false;
+                _timerPausedAt = null;
+                _totalPausedSeconds = 0.0;
+                _isCurrentRoundArchived = false;
+                _hasReachedVoting = false;
+                _currentRoundStartedAt = NextStateTimestamp(_lastUpdated);
+                ResetChairsInternal();
+                _lastUpdated = _currentRoundStartedAt.Value;
+            }
+
+            return new FinishEventResult(true, CloneEvent(evt), archivedRound);
         }
     }
 
@@ -530,7 +641,7 @@ public class ArenaProjectStore : IArenaProjectStore
                     _isTimerPaused = false;
                     _timerPausedAt = null;
                     _totalPausedSeconds = 0.0;
-                    ResetChairs();
+                    ResetChairsInternal();
                     _lastUpdated = DateTimeOffset.UtcNow;
                 }
             }
@@ -596,13 +707,35 @@ public class ArenaProjectStore : IArenaProjectStore
             var now = DateTimeOffset.UtcNow;
             double elapsed = CalculateElapsedSeconds(now);
             double remaining = CalculateRemainingSeconds(now);
-            bool isExpired = _stageDurationSeconds > 0 && remaining <= 0.0;
+            var isTimedStage = _pitchStage is PitchStage.PitchRunning or PitchStage.QA or PitchStage.VotingOpen;
+            bool isExpired = isTimedStage && remaining <= 0.0;
 
             var currentEvent = GetCurrentEvent();
-            bool lockoutActive = currentEvent?.Timers?.LockoutEnabled ?? false;
-            bool isVotingAllowed = !lockoutActive || (_pitchStage == PitchStage.VotingOpen && !_isTimerPaused);
-
-            var allowed = PresentationPolicy.GetAllowedTransitions(_pitchStage, currentEvent?.PresentationRules);
+            var currentProject = GetCurrentProject();
+            var eventIsActive = currentEvent is not null &&
+                currentEvent.Id == _currentEventId &&
+                currentEvent.Status == EventStatus.Active;
+            var projectIsActive = currentProject is not null &&
+                currentProject.Id == _currentProjectId &&
+                currentProject.Status == ProjectStatus.Current &&
+                currentProject.EventId == currentEvent?.Id;
+            var isVotingAllowed = eventIsActive &&
+                projectIsActive &&
+                _pitchStage == PitchStage.VotingOpen &&
+                !_isTimerPaused &&
+                !isExpired;
+            var allowed = PresentationPolicy.GetAllowedTransitions(
+                _pitchStage,
+                currentEvent?.PresentationRules,
+                eventIsActive,
+                projectIsActive);
+            var chairPressDenialReason = PresentationPolicy.GetChairPressDenialReason(
+                currentEvent?.PresentationRules,
+                _pitchStage,
+                eventIsActive,
+                projectIsActive,
+                _isTimerPaused,
+                isExpired);
 
             return new PitchStateDto(
                 _currentProjectId,
@@ -616,7 +749,9 @@ public class ArenaProjectStore : IArenaProjectStore
                 _isTimerPaused,
                 isExpired,
                 isVotingAllowed,
-                allowed
+                allowed,
+                CanChairPress: chairPressDenialReason is null,
+                ChairPressDenialReason: chairPressDenialReason
             );
         }
     }
@@ -638,7 +773,6 @@ public class ArenaProjectStore : IArenaProjectStore
             }
 
             var currentEvent = GetCurrentEvent();
-
             if (_pitchStage == PitchStage.Finished)
             {
                 return new PitchTransitionResult(
@@ -651,7 +785,45 @@ public class ArenaProjectStore : IArenaProjectStore
                 );
             }
 
-            if (!PresentationPolicy.IsValidTransition(_pitchStage, targetStage, currentEvent?.PresentationRules))
+            var currentProject = GetCurrentProject();
+            var eventIsActive = currentEvent is not null &&
+                currentEvent.Id == _currentEventId &&
+                currentEvent.Status == EventStatus.Active;
+            var projectIsActive = currentProject is not null &&
+                currentProject.Id == _currentProjectId &&
+                currentProject.Status == ProjectStatus.Current &&
+                currentProject.EventId == currentEvent?.Id;
+
+            if (!eventIsActive)
+            {
+                return new PitchTransitionResult(
+                    Success: false,
+                    PreviousStage: _pitchStage,
+                    CurrentStage: _pitchStage,
+                    StartedAt: _pitchStageStartedAt,
+                    ErrorMessage: "Nenhum evento ativo no momento.",
+                    NoActiveEvent: true
+                );
+            }
+
+            if (!projectIsActive)
+            {
+                return new PitchTransitionResult(
+                    Success: false,
+                    PreviousStage: _pitchStage,
+                    CurrentStage: _pitchStage,
+                    StartedAt: _pitchStageStartedAt,
+                    ErrorMessage: "Nenhum projeto ativo selecionado no momento.",
+                    NoActiveProject: true
+                );
+            }
+
+            if (!PresentationPolicy.IsValidTransition(
+                    _pitchStage,
+                    targetStage,
+                    currentEvent?.PresentationRules,
+                    eventIsActive,
+                    projectIsActive))
             {
                 return new PitchTransitionResult(
                     Success: false,
@@ -664,6 +836,31 @@ public class ArenaProjectStore : IArenaProjectStore
             }
 
             var prev = _pitchStage;
+            var roundVersion = _lastUpdated;
+            Round? archivedOnTransition = null;
+            if ((prev == PitchStage.PitchRunning && targetStage == PitchStage.Waiting) ||
+                targetStage == PitchStage.Finished)
+            {
+                var shouldArchive = ShouldArchiveCurrentRound();
+                if (!_isCurrentRoundArchived && shouldArchive)
+                {
+                    archivedOnTransition = ArchiveCurrentRoundInternal(
+                        targetStage == PitchStage.Finished ? "Finished" : "PitchRunningToWaiting",
+                        presentationCompleted: targetStage == PitchStage.Finished,
+                        lastStageReached: targetStage == PitchStage.Finished ? PitchStage.Finished : prev,
+                        roundVersion: roundVersion);
+                    if (archivedOnTransition == null)
+                    {
+                        return new PitchTransitionResult(
+                            Success: false,
+                            PreviousStage: prev,
+                            CurrentStage: prev,
+                            StartedAt: _pitchStageStartedAt,
+                            ErrorMessage: "A rodada ativa não pôde ser arquivada; o estado e as cadeiras foram preservados.");
+                    }
+                }
+            }
+
             _pitchStage = targetStage;
             _pitchStageStartedAt = DateTimeOffset.UtcNow;
 
@@ -685,7 +882,7 @@ public class ArenaProjectStore : IArenaProjectStore
             _isTimerPaused = false;
             _timerPausedAt = null;
             _totalPausedSeconds = 0.0;
-            _lastUpdated = DateTimeOffset.UtcNow;
+            _lastUpdated = NextStateTimestamp(_lastUpdated);
 
             Round? archivedOnFinish = null;
 
@@ -694,11 +891,14 @@ public class ArenaProjectStore : IArenaProjectStore
                 project.Status = ProjectStatus.Completed;
                 project.PresentationEndedAt ??= DateTimeOffset.UtcNow;
                 project.UpdatedAt = DateTimeOffset.UtcNow;
-
-                if (!_isCurrentRoundArchived)
-                {
-                    archivedOnFinish = ArchiveCurrentRoundInternal("Finished", presentationCompleted: true);
-                }
+                archivedOnFinish = archivedOnTransition;
+            }
+            else if (prev == PitchStage.PitchRunning && targetStage == PitchStage.Waiting)
+            {
+                ResetChairsInternal();
+                _isCurrentRoundArchived = false;
+                _hasReachedVoting = false;
+                _currentRoundStartedAt = _lastUpdated;
             }
 
             return new PitchTransitionResult(
@@ -706,7 +906,7 @@ public class ArenaProjectStore : IArenaProjectStore
                 PreviousStage: prev,
                 CurrentStage: _pitchStage,
                 StartedAt: _pitchStageStartedAt,
-                ArchivedRound: archivedOnFinish
+                ArchivedRound: archivedOnFinish ?? archivedOnTransition
             );
         }
     }
@@ -715,23 +915,36 @@ public class ArenaProjectStore : IArenaProjectStore
     {
         lock (_contextLock)
         {
+            var archivedRound = ArchiveCurrentRoundIfNeeded("PitchReset");
+            if (!_isCurrentRoundArchived && ShouldArchiveCurrentRound() && archivedRound == null)
+            {
+                return new PitchResetResult(
+                    false,
+                    _pitchStage,
+                    _pitchStageStartedAt ?? DateTimeOffset.UtcNow,
+                    _currentProjectId,
+                    ErrorMessage: "A rodada ativa não pôde ser arquivada; o estado e as cadeiras foram preservados.");
+            }
+
+            var resetAt = NextStateTimestamp(_lastUpdated);
             _pitchStage = PitchStage.Waiting;
-            _pitchStageStartedAt = DateTimeOffset.UtcNow;
+            _pitchStageStartedAt = resetAt;
             _stageDurationSeconds = 0;
             _isTimerPaused = false;
             _timerPausedAt = null;
             _totalPausedSeconds = 0.0;
             _isCurrentRoundArchived = false;
             _hasReachedVoting = false;
-            _currentRoundStartedAt = DateTimeOffset.UtcNow;
-            ResetChairs();
-            _lastUpdated = DateTimeOffset.UtcNow;
+            _currentRoundStartedAt = resetAt;
+            ResetChairsInternal();
+            _lastUpdated = resetAt;
 
             return new PitchResetResult(
                 Success: true,
                 CurrentStage: _pitchStage,
                 StartedAt: _pitchStageStartedAt.Value,
-                ProjectId: _currentProjectId
+                ProjectId: _currentProjectId,
+                ArchivedRound: archivedRound
             );
         }
     }
@@ -857,6 +1070,18 @@ public class ArenaProjectStore : IArenaProjectStore
             }
 
             bool wasAlready = _chairStates.TryGetValue(chairId, out var current) && current;
+            if (wasAlready)
+            {
+                return new ChairPressResult(
+                    Success: true,
+                    IsLocked: false,
+                    IsInvalidChair: false,
+                    AlreadyTurned: true,
+                    ChairId: chairId,
+                    ActiveCount: GetActiveChairCount()
+                );
+            }
+
             _chairStates[chairId] = true;
             _lastUpdated = DateTimeOffset.UtcNow;
 
@@ -871,11 +1096,35 @@ public class ArenaProjectStore : IArenaProjectStore
         }
     }
 
-    public void ResetChairs()
+    private void ResetChairsInternal()
     {
         foreach (var key in _chairStates.Keys)
         {
             _chairStates[key] = false;
+        }
+    }
+
+    public Round? ResetChairs()
+    {
+        lock (_contextLock)
+        {
+            var shouldArchive = ShouldArchiveCurrentRound();
+            var archivedRound = ArchiveCurrentRoundIfNeeded("ManualChairReset");
+            if (shouldArchive && archivedRound == null && !_isCurrentRoundArchived)
+            {
+                throw new InvalidOperationException("A rodada ativa não pôde ser arquivada; as cadeiras foram preservadas.");
+            }
+
+            var resetAt = NextStateTimestamp(_lastUpdated);
+            ResetChairsInternal();
+            if (archivedRound != null)
+            {
+                _isCurrentRoundArchived = false;
+                _hasReachedVoting = _pitchStage is PitchStage.VotingOpen or PitchStage.VotingClosed;
+                _currentRoundStartedAt = resetAt;
+            }
+            _lastUpdated = resetAt;
+            return archivedRound;
         }
     }
 
@@ -891,11 +1140,51 @@ public class ArenaProjectStore : IArenaProjectStore
     {
         lock (_contextLock)
         {
-            return ArchiveCurrentRoundInternal(reason);
+            var shouldArchive = ShouldArchiveCurrentRound();
+            var archivedRound = ArchiveCurrentRoundIfNeeded(reason);
+            if (shouldArchive && archivedRound == null && !_isCurrentRoundArchived)
+            {
+                return null;
+            }
+
+            if (archivedRound != null)
+            {
+                var resetAt = NextStateTimestamp(_lastUpdated);
+                ResetChairsInternal();
+                _isCurrentRoundArchived = false;
+                _hasReachedVoting = _pitchStage is PitchStage.VotingOpen or PitchStage.VotingClosed;
+                _currentRoundStartedAt = resetAt;
+                _lastUpdated = resetAt;
+            }
+
+            return archivedRound;
         }
     }
 
-    private Round? ArchiveCurrentRoundInternal(string reason, bool presentationCompleted = false)
+    private bool ShouldArchiveCurrentRound() =>
+        !_isCurrentRoundArchived &&
+        _currentProjectId != null &&
+        (PresentationPolicy.IsPresentationInProgress(_pitchStage) || GetActiveChairCount() > 0);
+
+    private Round? ArchiveCurrentRoundIfNeeded(
+        string reason,
+        bool presentationCompleted = false,
+        PitchStage? lastStageReached = null,
+        DateTimeOffset? roundVersion = null)
+    {
+        if (!ShouldArchiveCurrentRound())
+        {
+            return null;
+        }
+
+        return ArchiveCurrentRoundInternal(reason, presentationCompleted, lastStageReached, roundVersion);
+    }
+
+    private Round? ArchiveCurrentRoundInternal(
+        string reason,
+        bool presentationCompleted = false,
+        PitchStage? lastStageReached = null,
+        DateTimeOffset? roundVersion = null)
     {
         // Proteção explícita contra double-fire: arquiva cada rodada no máximo 1 vez
         if (_isCurrentRoundArchived)
@@ -909,6 +1198,16 @@ public class ArenaProjectStore : IArenaProjectStore
         }
 
         var currentEvent = GetCurrentEvent();
+        var eventId = currentEvent?.Id ?? project.EventId;
+        var version = roundVersion ?? _lastUpdated;
+        var roundId = RoundIdentity.Create(eventId, project.Id, version);
+        var existingRound = _roundHistory.FirstOrDefault(round => round.Id == roundId);
+        if (existingRound != null)
+        {
+            _isCurrentRoundArchived = true;
+            return null;
+        }
+
         var timerConfig = currentEvent?.Timers != null
             ? new TimerConfig
             {
@@ -927,7 +1226,7 @@ public class ArenaProjectStore : IArenaProjectStore
         RoundResult result;
         RoundApprovalMode approvalMode;
 
-        if (!_hasReachedVoting && !presentationCompleted)
+        if (!presentationCompleted)
         {
             result = RoundResult.Inconclusive;
             approvalMode = RoundApprovalMode.None;
@@ -957,14 +1256,14 @@ public class ArenaProjectStore : IArenaProjectStore
         }
 
         var endedAt = DateTimeOffset.UtcNow;
-        var startedAt = project.PresentationStartedAt ?? _currentRoundStartedAt ?? endedAt;
+        var startedAt = _currentRoundStartedAt ?? project.PresentationStartedAt ?? endedAt;
         double duration = Math.Max(0.0, (endedAt - startedAt).TotalSeconds);
         double effective = Math.Max(0.0, duration - _totalPausedSeconds);
 
         var round = new Round
         {
-            Id = Guid.NewGuid().ToString("N")[..8],
-            EventId = currentEvent?.Id ?? project.EventId,
+            Id = roundId,
+            EventId = eventId,
             ProjectId = project.Id,
             ProjectTitle = project.Title,
             PitchLeader = project.PitchLeader,
@@ -973,11 +1272,14 @@ public class ArenaProjectStore : IArenaProjectStore
             EndedAt = endedAt,
             DurationSeconds = Math.Round(duration, 2),
             EffectiveDurationSeconds = Math.Round(effective, 2),
-            LastStageReached = _pitchStage,
+            LastStageReached = lastStageReached ?? _pitchStage,
             TurnedChairs = turnedChairs,
             TurnedChairCount = turnedCount,
             TotalChairs = totalChairs,
             TimerConfig = timerConfig,
+            PresentationRulesSnapshot = currentEvent?.PresentationRules is { } presentationRules
+                ? presentationRules with { }
+                : null,
             TotalPausedSeconds = Math.Round(_totalPausedSeconds, 2),
             ArchivedAt = endedAt,
             Result = result,

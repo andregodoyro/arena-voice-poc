@@ -108,6 +108,7 @@ async function run() {
   let initialProjectId = null;
   let dynamicEventId = null;
   let dynamicProjectId = null;
+  let dynamicProjectId2 = null;
 
   try {
     // =========================================================================
@@ -141,10 +142,14 @@ async function run() {
         lockoutEnabled: true,
       },
       presentationRules: {
+        enableQa: true,
+        enableVotingOpen: true,
+        enableVotingClosed: true,
         allowChairPressDuringPitch: true,
         allowChairPressDuringQa: false,
         allowChairPressDuringVotingOpen: true,
         allowChairPressWhilePaused: false,
+        allowChairPressAfterTimerExpired: false,
       },
     };
 
@@ -181,6 +186,8 @@ async function run() {
     const stateWaiting = await request('GET', '/api/pitch/state');
     assert(stateWaiting.body?.stage === 'Waiting', 'Estágio inicial é Waiting');
     assert(stateWaiting.body?.isVotingAllowed === false, 'Waiting define isVotingAllowed = false');
+    assert(stateWaiting.body?.canChairPress === false, 'Acionamento efetivo bloqueado em Waiting');
+    assert(stateWaiting.body?.chairPressDenialReason?.includes('Waiting'), 'Snapshot informa o motivo do bloqueio em Waiting');
 
     const pressWaiting = await request('POST', '/api/chair-press', { chairId: 1 });
     assert(pressWaiting.status === 409, 'Acionamento de cadeira em Waiting rejeitado com HTTP 409 Conflict');
@@ -197,10 +204,15 @@ async function run() {
     assert(toRunning.body?.durationSeconds === 150, 'Duração do timer alocada para 150s (configurada no evento)');
     assert(toRunning.body?.remainingSeconds <= 150 && toRunning.body?.remainingSeconds > 140, 'Tempo restante calculado corretamente');
     assert(toRunning.body?.isVotingAllowed === false, 'PitchRunning define isVotingAllowed = false');
+    assert(toRunning.body?.canChairPress === true, 'Estado informa permissão efetiva de acionamento em PitchRunning');
 
     const pressRunning = await request('POST', '/api/chair-press', { chairId: 2 });
     assert(pressRunning.status === 200, 'Permissão de PitchRunning prevalece independentemente do Lockout legado');
     assert(pressRunning.body?.accepted === true, 'Cadeira acionada durante PitchRunning');
+    assert(pressRunning.body?.canChairPress === true, 'Resposta da API distingue permissão de acionamento do estado VotingOpen');
+    const pressRunningRepeat = await request('POST', '/api/chair-press', { chairId: 2 });
+    assert(pressRunningRepeat.status === 200, 'Repetição idempotente em PitchRunning retorna HTTP 200');
+    assert(pressRunningRepeat.body?.alreadyTurned === true, 'Repetição informa cadeira já acionada');
 
     // =========================================================================
     // 4. PAUSA E RETOMADA DO CRONÔMETRO (PAUSE / RESUME)
@@ -214,6 +226,10 @@ async function run() {
     await wait(300);
     const statePaused = await request('GET', '/api/pitch/state');
     assert(statePaused.body?.isPaused === true, 'Snapshot GET /api/pitch/state confirma isPaused = true');
+    assert(statePaused.body?.canChairPress === false, 'Pausa bloqueia acionamento por padrão');
+    assert(statePaused.body?.chairPressDenialReason?.includes('pausado'), 'Snapshot informa a pausa como motivo do bloqueio');
+    const pressWhilePaused = await request('POST', '/api/chair-press', { chairId: 4 });
+    assert(pressWhilePaused.status === 409, 'Acionamento bloqueado durante pausa quando a regra não libera');
     const remainingAtPause = statePaused.body?.remainingSeconds;
 
     await wait(300);
@@ -243,6 +259,9 @@ async function run() {
 
     const pressQA = await request('POST', '/api/chair-press', { chairId: 3 });
     assert(pressQA.status === 409, 'Acionamento de cadeira durante Q&A rejeitado com HTTP 409 Conflict');
+    const stateQA = await request('GET', '/api/pitch/state');
+    assert(stateQA.body?.canChairPress === false, 'Q&A informa acionamento bloqueado pela regra da fase');
+    assert(stateQA.body?.chairPressDenialReason?.includes('QA'), 'Q&A informa o motivo do bloqueio');
 
     // =========================================================================
     // 7. AUTORIZAÇÃO E IDEMPOTÊNCIA EM VOTING OPEN (HTTP 200 OK)
@@ -292,6 +311,14 @@ async function run() {
     assert(expireTimer.status === 200, 'Ajuste do cronômetro até zero é aceito');
     const pressExpired = await request('POST', '/api/chair-press', { chairId: 1 });
     assert(pressExpired.status === 409, 'Acionamento permanece bloqueado quando o cronômetro chega a 00:00');
+    assert(pressExpired.body?.canChairPress === false, 'Resposta de conflito informa acionamento efetivamente bloqueado');
+    assert(pressExpired.body?.chairPressDenialReason?.includes('expirou'), 'Resposta de conflito informa o motivo da expiração');
+    const expiredState = await request('GET', '/api/pitch/state');
+    assert(expiredState.body?.isExpired === true, 'Snapshot identifica cronômetro expirado');
+    assert(expiredState.body?.canChairPress === false, 'Snapshot bloqueia acionamento após expiração por padrão');
+    assert(expiredState.body?.chairPressDenialReason?.includes('expirou'), 'Snapshot informa expiração como motivo do bloqueio');
+    const expiredFullState = await request('GET', '/api/state');
+    assert(expiredFullState.body?.pitchState?.isVotingAllowed === false, 'Snapshot agregado também bloqueia votação após expiração');
 
     // =========================================================================
     // 9. INTEGRAÇÃO REALTIME SIGNALR PARA TIMERS
@@ -344,6 +371,35 @@ async function run() {
     const pressFinished = await request('POST', '/api/chair-press', { chairId: 1 });
     assert(pressFinished.status === 409, 'Voto após encerramento do pitch (Finished) rejeitado com HTTP 409');
 
+    // O operador configura a exceção fora de uma apresentação ativa e valida
+    // a liberação explícita de acionamentos após o timer expirar.
+    const expiredPermissionRules = await request('PUT', `/api/events/${dynamicEventId}`, {
+      presentationRules: { allowChairPressAfterTimerExpired: true },
+    });
+    assert(expiredPermissionRules.status === 200, 'Exceção de acionamento após expiração persistida');
+
+    const project2Payload = {
+      title: `Projeto Timer Expiry Override ${timestamp}`,
+      pitchLeader: 'Operador de Testes',
+      track: 'Hardware & IoT',
+      description: 'Validação da permissão configurável após expiração.',
+    };
+    const createProject2 = await request('POST', '/api/projects', project2Payload);
+    assert(createProject2.status === 201, 'Segundo projeto criado para validar exceção de expiração');
+    dynamicProjectId2 = createProject2.body?.id;
+    const selectProject2 = await request('POST', `/api/projects/${dynamicProjectId2}/select`);
+    assert(selectProject2.status === 200, 'Segundo projeto selecionado para nova rodada');
+    const startOverrideRound = await request('POST', '/api/pitch/transition', { targetStage: 'PitchRunning' });
+    assert(startOverrideRound.status === 200, 'Nova rodada inicia com exceção configurada');
+    const expireOverrideTimer = await request('POST', '/api/pitch/timer/adjust', { seconds: -1000 });
+    assert(expireOverrideTimer.status === 200, 'Timer da nova rodada expira');
+    const overrideState = await request('GET', '/api/pitch/state');
+    assert(overrideState.body?.isExpired === true, 'Nova rodada confirma timer expirado');
+    assert(overrideState.body?.canChairPress === true, 'Permissão configurada libera acionamento após expiração');
+    const pressAfterExpiry = await request('POST', '/api/chair-press', { chairId: 3 });
+    assert(pressAfterExpiry.status === 200, 'Acionamento permitido após expiração quando explicitamente configurado');
+    assert(pressAfterExpiry.body?.canChairPress === true, 'Resposta confirma permissão configurada após expiração');
+
   } catch (err) {
     console.error('\nErro inesperado durante a execução da suíte 3C:', err);
     assert(false, 'Execução da suíte sem exceções não tratadas', err.message);
@@ -363,6 +419,9 @@ async function run() {
       }
       if (dynamicProjectId) {
         await request('DELETE', `/api/projects/${dynamicProjectId}`);
+      }
+      if (dynamicProjectId2) {
+        await request('DELETE', `/api/projects/${dynamicProjectId2}`);
       }
       if (dynamicEventId) {
         await request('POST', `/api/events/${dynamicEventId}/archive`);

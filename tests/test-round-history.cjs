@@ -100,6 +100,7 @@ async function run() {
   let initialEventId = null;
   let initialProjectId = null;
   let dynamicEventId = null;
+  let secondaryEventId = null;
   const dynamicProjectIds = [];
 
   try {
@@ -299,6 +300,9 @@ async function run() {
     assert(directRound.body?.result === 'Rejected', 'Conclusão direta calcula resultado em vez de Inconclusive');
     assert(directRound.body?.turnedChairCount === 1, 'Apuração direta preserva os acionamentos das cadeiras');
     assert(directRound.body?.lastStageReached === 'Finished', 'Rodada direta registra Finished como estágio final');
+    assert(directRound.body?.presentationRulesSnapshot?.allowChairPressDuringPitch === true, 'Snapshot histórico preserva permissão configurada para Pitch');
+    assert(directRound.body?.presentationRulesSnapshot?.allowChairPressDuringVotingOpen === true, 'Snapshot histórico preserva permissão configurada para VotingOpen');
+    assert(directRound.body?.presentationRulesSnapshot?.enableQa === false, 'Snapshot histórico preserva disponibilidade de Q&A');
 
     // =========================================================================
     // 8. CONSULTA DE HISTÓRICO: FILTROS E BUSCA POR ID
@@ -334,7 +338,9 @@ async function run() {
         .build();
 
       const archivedEvents = [];
+      const configurationEvents = [];
       connection.on('RoundArchived', (data) => archivedEvents.push(data));
+      connection.on('EventConfigurationUpdated', (data) => configurationEvents.push(data));
 
       try {
         await connection.start();
@@ -369,6 +375,25 @@ async function run() {
         assert(lastSignalREvent?.round?.approvalMode === 'Majority', 'Evento SignalR informa round.approvalMode = Majority');
         assert(lastSignalREvent?.round?.turnedChairCount === 4, 'Evento SignalR informa turnedChairCount = 4');
 
+        const eventBeforeConfigurationUpdate = await request('GET', '/api/events/current');
+        const originalEnableQa = eventBeforeConfigurationUpdate.body?.presentationRules?.enableQa === true;
+        const configurationUpdate = await request('PUT', `/api/events/${dynamicEventId}`, {
+          expectedUpdatedAt: eventBeforeConfigurationUpdate.body?.updatedAt,
+          presentationRules: { enableQa: !originalEnableQa },
+        });
+        assert(configurationUpdate.status === 200, 'Atualização de regras do evento ativo retorna HTTP 200');
+        await wait(250);
+        assert(configurationEvents.length > 0, 'SignalR recebeu EventConfigurationUpdated');
+        const lastConfigurationEvent = configurationEvents[configurationEvents.length - 1];
+        assert(lastConfigurationEvent?.event?.id === dynamicEventId, 'EventConfigurationUpdated identifica o evento alterado');
+        assert(lastConfigurationEvent?.event?.presentationRules?.enableQa === !originalEnableQa, 'EventConfigurationUpdated publica as regras persistidas');
+
+        const restoredConfiguration = await request('PUT', '/api/events/current', {
+          expectedUpdatedAt: configurationUpdate.body?.updatedAt,
+          presentationRules: { enableQa: originalEnableQa },
+        });
+        assert(restoredConfiguration.status === 200, 'Regras do evento de teste são restauradas após validação SignalR');
+
         await connection.stop();
       } catch (err) {
         console.error('  [FAIL] Erro na validação SignalR:', err.message);
@@ -377,6 +402,108 @@ async function run() {
     } else {
       console.log('  [SKIP] SignalR client não instalado localmente.');
     }
+
+    // =========================================================================
+    // 10. ARQUIVAMENTO ANTES DE RESET DE PITCH OU CADEIRAS
+    // =========================================================================
+    console.log('\n[10] Arquivamento antes de reset e deduplicação');
+    const resetProject = await request('POST', '/api/projects', {
+      title: 'Projeto Reset Pitch D3b',
+      pitchLeader: 'Tester D3b',
+      track: 'Tech',
+    });
+    const resetProjectId = resetProject.body?.id;
+    dynamicProjectIds.push(resetProjectId);
+    await request('POST', `/api/projects/${resetProjectId}/select`);
+    await request('POST', '/api/pitch/transition', { targetStage: 'PitchRunning' });
+    await request('POST', '/api/chair-press', { chairId: 2 });
+
+    const pitchReset = await request('POST', '/api/pitch/reset');
+    assert(pitchReset.status === 200, 'Reset de pitch persiste após arquivar a rodada ativa');
+    assert(pitchReset.body?.archivedRound?.result === 'Inconclusive', 'Reset de pitch arquiva a interrupção como Inconclusive');
+    assert(pitchReset.body?.archivedRound?.turnedChairCount === 1, 'Snapshot do reset preserva a cadeira antes da limpeza');
+
+    const roundAfterPitchReset = await request('GET', '/api/rounds/last');
+    assert(roundAfterPitchReset.body?.id === pitchReset.body?.archivedRound?.id, 'Histórico confirma a rodada arquivada pelo reset');
+    assert(roundAfterPitchReset.body?.turnedChairs?.includes(2), 'Histórico preserva o ID da cadeira acionada antes do reset');
+    const resetProjectRoundsBeforeRetry = await request('GET', `/api/rounds?eventId=${dynamicEventId}`);
+    const pitchResetRetry = await request('POST', '/api/pitch/reset');
+    const resetProjectRoundsAfterRetry = await request('GET', `/api/rounds?eventId=${dynamicEventId}`);
+    assert(pitchResetRetry.status === 200, 'Reset repetido em Waiting permanece idempotente');
+    assert(!pitchResetRetry.body?.archivedRound, 'Reset repetido em Waiting não arquiva uma segunda rodada');
+    assert(resetProjectRoundsAfterRetry.body?.length === resetProjectRoundsBeforeRetry.body?.length, 'Reset repetido não duplica o histórico');
+
+    const chairResetProject = await request('POST', '/api/projects', {
+      title: 'Projeto Reset Chairs D3b',
+      pitchLeader: 'Tester D3b',
+      track: 'Tech',
+    });
+    const chairResetProjectId = chairResetProject.body?.id;
+    dynamicProjectIds.push(chairResetProjectId);
+    await request('POST', `/api/projects/${chairResetProjectId}/select`);
+    await request('POST', '/api/pitch/transition', { targetStage: 'PitchRunning' });
+    await request('POST', '/api/chair-press', { chairId: 1 });
+
+    const chairsReset = await request('POST', '/api/reset');
+    assert(chairsReset.status === 200, 'Reset de cadeiras conclui após persistir a rodada');
+    assert(chairsReset.body?.archivedRound?.result === 'Inconclusive', 'Reset de cadeiras arquiva a interrupção como Inconclusive');
+    assert(chairsReset.body?.archivedRound?.turnedChairs?.includes(1), 'Rodada arquivada mantém a cadeira acionada');
+
+    const stateAfterChairsReset = await request('GET', '/api/state');
+    assert(stateAfterChairsReset.body?.activeCount === 0, 'Cadeiras são limpas após confirmação do arquivamento');
+    assert(stateAfterChairsReset.body?.pitchState?.stage === 'PitchRunning', 'Reset simples de cadeiras preserva a fase ativa');
+
+    const nextChairPress = await request('POST', '/api/chair-press', { chairId: 3 });
+    assert(nextChairPress.status === 200, 'Nova rodada aceita acionamento após reset de cadeiras');
+    const nextRoundFinish = await request('POST', '/api/pitch/transition', { targetStage: 'Finished' });
+    assert(nextRoundFinish.status === 200, 'Nova rodada pode ser finalizada após reset de cadeiras');
+
+    const roundsAfterChairReset = await request('GET', `/api/rounds?eventId=${dynamicEventId}`);
+    const projectRounds = roundsAfterChairReset.body?.filter(round => round.projectId === chairResetProjectId) ?? [];
+    assert(projectRounds.length === 2, 'Reset seguido de conclusão gera exatamente duas rodadas distintas');
+    assert(projectRounds[0]?.id !== projectRounds[1]?.id, 'Rodadas anteriores e posteriores ao reset têm IDs distintos');
+    assert(projectRounds.some(round => round.result === 'Inconclusive' && round.turnedChairs.includes(1)), 'Primeira rodada preserva chair 1 e resultado inconclusivo');
+    assert(projectRounds.some(round => round.result === 'Rejected' && round.turnedChairs.includes(3)), 'Segunda rodada apura apenas chair 3 após o reset');
+
+    const activationRoundStart = await request('POST', `/api/projects/${resetProjectId}/select`);
+    assert(activationRoundStart.status === 200, 'Projeto disponível para testar a troca de evento');
+    await request('POST', '/api/pitch/transition', { targetStage: 'PitchRunning' });
+    await request('POST', '/api/chair-press', { chairId: 4 });
+
+    const secondaryEvent = await request('POST', '/api/events', {
+      title: 'Evento de Ativação D3b',
+      description: 'Validação de arquivamento antes da troca de evento.',
+      timers: {
+        pitchDurationSeconds: 120,
+        qaDurationSeconds: 60,
+        votingDurationSeconds: 30,
+        lockoutEnabled: true,
+      },
+      presentationRules: {
+        allowChairPressDuringPitch: true,
+      },
+    });
+    secondaryEventId = secondaryEvent.body?.id;
+    const activation = await request('POST', `/api/events/${secondaryEventId}/activate`);
+    assert(activation.status === 200, 'Ativação de outro evento é concluída após arquivar a rodada ativa');
+    assert(activation.body?.archivedRound?.result === 'Inconclusive', 'Troca de evento preserva a rodada interrompida');
+    assert(activation.body?.archivedRound?.turnedChairs?.includes(4), 'Troca de evento arquiva a cadeira antes da limpeza');
+
+    const eventProject = await request('POST', '/api/projects', {
+      title: 'Projeto Encerramento Evento D3b',
+      pitchLeader: 'Tester D3b',
+      track: 'Tech',
+    });
+    const eventProjectId = eventProject.body?.id;
+    dynamicProjectIds.push(eventProjectId);
+    await request('POST', `/api/projects/${eventProjectId}/select`);
+    await request('POST', '/api/pitch/transition', { targetStage: 'PitchRunning' });
+    await request('POST', '/api/chair-press', { chairId: 5 });
+
+    const finishEvent = await request('POST', `/api/events/${secondaryEventId}/finish`);
+    assert(finishEvent.status === 200, 'Encerramento do evento é concluído após arquivar a rodada ativa');
+    assert(finishEvent.body?.archivedRound?.result === 'Inconclusive', 'Encerramento do evento registra interrupção como Inconclusive');
+    assert(finishEvent.body?.archivedRound?.turnedChairs?.includes(5), 'Encerramento do evento preserva a cadeira antes da limpeza');
 
   } catch (err) {
     console.error('\nErro inesperado durante a execução da suíte 3D:', err);
@@ -400,6 +527,9 @@ async function run() {
       }
       if (dynamicEventId) {
         await request('POST', `/api/events/${dynamicEventId}/archive`);
+      }
+      if (secondaryEventId) {
+        await request('POST', `/api/events/${secondaryEventId}/archive`);
       }
       await request('POST', '/api/reset');
       console.log('    Limpeza de dados de teste concluída com sucesso.');

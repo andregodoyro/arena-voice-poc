@@ -12,7 +12,7 @@ public record ActiveContext
     public bool IsPaused { get; init; } = false;
     public DateTimeOffset? PausedAt { get; init; }
     public double TotalPausedSeconds { get; init; } = 0.0;
-    public bool IsVotingAllowed => PitchStage == PitchStage.VotingOpen && !IsPaused;
+    public bool IsVotingAllowed { get; init; }
 
     // Metadados operacionais de Crash Recovery (Milestone 4B)
     public bool RecoveredFromCrash { get; init; } = false;

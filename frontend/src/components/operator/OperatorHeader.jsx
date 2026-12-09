@@ -9,7 +9,7 @@ import { useOperatorContext } from '../../contexts/OperatorContext';
  */
 export function OperatorHeader({ connectionStatus }) {
   const { user, logout, hasRole } = useAuth();
-  const { experienceState } = useOperatorContext();
+  const { experienceState, connectionError } = useOperatorContext();
   const isStandby = experienceState?.activeExperienceId === 'standby-station';
 
   const getProductStatus = () => {
@@ -25,6 +25,12 @@ export function OperatorHeader({ connectionStatus }) {
           label: 'Sincronizando estado...',
           colorClass: 'text-cyan-400 border-cyan-500/40 bg-cyan-950/30',
           dotClass: 'bg-cyan-400 animate-pulse',
+        };
+      case 'ERRO_RESYNC':
+        return {
+          label: 'Falha na sincronização',
+          colorClass: 'text-rose-300 border-rose-500/40 bg-rose-950/30',
+          dotClass: 'bg-rose-400',
         };
       case 'RECONECTANDO':
         return {
@@ -80,6 +86,11 @@ export function OperatorHeader({ connectionStatus }) {
           <span className={`w-2.5 h-2.5 rounded-full ${status.dotClass}`} />
           <span>{status.label}</span>
         </div>
+        {connectionStatus === 'ERRO_RESYNC' && (
+          <span role="alert" className="max-w-md break-words text-xs text-rose-300">
+            {connectionError || 'O estado operacional não foi sincronizado.'}
+          </span>
+        )}
 
         {/* Link de conveniência para abrir o Telão */}
         <a

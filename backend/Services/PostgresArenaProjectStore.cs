@@ -106,91 +106,165 @@ public class PostgresArenaProjectStore : IArenaProjectStore
 
     private void PersistSnapshot(ActiveSessionSnapshot snapshot)
     {
+        var now = DateTimeOffset.UtcNow;
         lock (_dbPersistenceLock)
         {
             using var context = _contextFactory.CreateDbContext();
-            var entity = context.ActiveSessionState.FirstOrDefault(s => s.SingletonId == snapshot.SingletonId);
-            var now = DateTimeOffset.UtcNow;
+            UpsertSnapshotEntity(context, snapshot, now);
+            context.SaveChanges();
+        }
 
-            if (entity == null)
+        lock (_contextLock)
+        {
+            _lastCheckpointAt = now;
+        }
+
+        PublishRecoveryCheckpoint(snapshot, now);
+    }
+
+    private static void UpsertSnapshotEntity(
+        ArenaDbContext context,
+        ActiveSessionSnapshot snapshot,
+        DateTimeOffset checkpointAt)
+    {
+        var entity = context.ActiveSessionState.FirstOrDefault(s => s.SingletonId == snapshot.SingletonId);
+        if (entity == null)
+        {
+            entity = new ActiveSessionState { SingletonId = snapshot.SingletonId };
+            context.ActiveSessionState.Add(entity);
+        }
+
+        entity.CurrentEventId = snapshot.CurrentEventId;
+        entity.CurrentProjectId = snapshot.CurrentProjectId;
+        entity.PitchStage = snapshot.PitchStage;
+        entity.PitchStageStartedAt = snapshot.PitchStageStartedAt;
+        entity.CurrentStageDurationSeconds = snapshot.CurrentStageDurationSeconds;
+        entity.IsPaused = snapshot.IsPaused;
+        entity.PausedAt = snapshot.PausedAt;
+        entity.TotalPausedSeconds = snapshot.TotalPausedSeconds;
+        entity.TurnedChairs = snapshot.TurnedChairs;
+        entity.RecoveredFromCrash = snapshot.RecoveredFromCrash;
+        entity.InterruptedStage = snapshot.InterruptedStage;
+        entity.RecoveredAt = snapshot.RecoveredAt;
+        entity.LastCheckpointAt = checkpointAt;
+        entity.ActiveExperienceId = snapshot.ActiveExperienceId;
+        entity.ExperienceControlMode = snapshot.ExperienceControlMode;
+        entity.StandbyPreset = snapshot.StandbyPreset;
+        entity.StandbyHeadline = snapshot.StandbyHeadline;
+        entity.StandbySubtext = snapshot.StandbySubtext;
+        entity.ExperiencePolicyJson = snapshot.ExperiencePolicyJson;
+        entity.LastUpdated = snapshot.LastUpdated;
+    }
+
+    private void PublishRecoveryCheckpoint(ActiveSessionSnapshot snapshot, DateTimeOffset checkpointAt)
+    {
+        _auditPublisher?.Publish(new AuditEventRecord(
+            EventType: "RecoveryCheckpointCreated",
+            AggregateType: "Session",
+            AggregateId: snapshot.SingletonId.ToString(),
+            ActorType: ActorType.System,
+            ArenaEventId: snapshot.CurrentEventId,
+            ProjectId: snapshot.CurrentProjectId,
+            Payload: new
             {
-                entity = new ActiveSessionState
-                {
-                    SingletonId = snapshot.SingletonId,
-                    CurrentEventId = snapshot.CurrentEventId,
-                    CurrentProjectId = snapshot.CurrentProjectId,
-                    PitchStage = snapshot.PitchStage,
-                    PitchStageStartedAt = snapshot.PitchStageStartedAt,
-                    CurrentStageDurationSeconds = snapshot.CurrentStageDurationSeconds,
-                    IsPaused = snapshot.IsPaused,
-                    PausedAt = snapshot.PausedAt,
-                    TotalPausedSeconds = snapshot.TotalPausedSeconds,
-                    TurnedChairs = snapshot.TurnedChairs,
-                    RecoveredFromCrash = snapshot.RecoveredFromCrash,
-                    InterruptedStage = snapshot.InterruptedStage,
-                    RecoveredAt = snapshot.RecoveredAt,
-                    LastCheckpointAt = now,
-                    ActiveExperienceId = snapshot.ActiveExperienceId,
-                    ExperienceControlMode = snapshot.ExperienceControlMode,
-                    StandbyPreset = snapshot.StandbyPreset,
-                    StandbyHeadline = snapshot.StandbyHeadline,
-                    StandbySubtext = snapshot.StandbySubtext,
-                    ExperiencePolicyJson = snapshot.ExperiencePolicyJson,
-                    LastUpdated = snapshot.LastUpdated
-                };
-                context.ActiveSessionState.Add(entity);
+                lastCheckpointAt = checkpointAt,
+                stage = snapshot.PitchStage.ToString(),
+                isPaused = snapshot.IsPaused,
+                turnedChairs = snapshot.TurnedChairs
+            },
+            EventVersion: 1
+        ));
+    }
+
+    private Round? PersistCurrentRoundArchive(
+        ArenaDbContext context,
+        string reason,
+        out int roundNumber,
+        bool presentationCompleted = false,
+        PitchStage? lastStageReached = null,
+        DateTimeOffset? roundVersion = null)
+    {
+        roundNumber = 0;
+        if (_currentEventId != null && _currentProjectId != null)
+        {
+            var roundId = RoundIdentity.Create(_currentEventId, _currentProjectId, roundVersion ?? _lastUpdated);
+            var existingRound = context.RoundHistoryEntries.AsNoTracking()
+                .FirstOrDefault(entry => entry.Id == roundId);
+            if (existingRound != null)
+            {
+                _isCurrentRoundArchived = true;
+                roundNumber = context.RoundHistoryEntries.Count(entry => entry.EventId == existingRound.EventId);
+                return existingRound;
             }
-            else
+        }
+
+        if (!ShouldArchiveCurrentRound())
+        {
+            return null;
+        }
+
+        Round? round;
+        lock (_dbPersistenceLock)
+        {
+            round = ArchiveCurrentRoundInternal(
+                context,
+                reason,
+                presentationCompleted,
+                lastStageReached,
+                roundVersion);
+            if (round == null)
             {
-                entity.CurrentEventId = snapshot.CurrentEventId;
-                entity.CurrentProjectId = snapshot.CurrentProjectId;
-                entity.PitchStage = snapshot.PitchStage;
-                entity.PitchStageStartedAt = snapshot.PitchStageStartedAt;
-                entity.CurrentStageDurationSeconds = snapshot.CurrentStageDurationSeconds;
-                entity.IsPaused = snapshot.IsPaused;
-                entity.PausedAt = snapshot.PausedAt;
-                entity.TotalPausedSeconds = snapshot.TotalPausedSeconds;
-                entity.TurnedChairs = snapshot.TurnedChairs;
-                entity.RecoveredFromCrash = snapshot.RecoveredFromCrash;
-                entity.InterruptedStage = snapshot.InterruptedStage;
-                entity.RecoveredAt = snapshot.RecoveredAt;
-                entity.LastCheckpointAt = now;
-                entity.ActiveExperienceId = snapshot.ActiveExperienceId;
-                entity.ExperienceControlMode = snapshot.ExperienceControlMode;
-                entity.StandbyPreset = snapshot.StandbyPreset;
-                entity.StandbyHeadline = snapshot.StandbyHeadline;
-                entity.StandbySubtext = snapshot.StandbySubtext;
-                entity.ExperiencePolicyJson = snapshot.ExperiencePolicyJson;
-                entity.LastUpdated = snapshot.LastUpdated;
+                return null;
             }
 
             context.SaveChanges();
-
-            // Atualiza timestamp de checkpoint no Hot-Cache em memória
-            lock (_contextLock)
-            {
-                _lastCheckpointAt = now;
-            }
-
-            // Publica evento de auditoria de snapshot / checkpoint operacional (Milestone 4C.3)
-            _auditPublisher?.Publish(new AuditEventRecord(
-                EventType: "RecoveryCheckpointCreated",
-                AggregateType: "Session",
-                AggregateId: snapshot.SingletonId.ToString(),
-                ActorType: ActorType.System,
-                ArenaEventId: snapshot.CurrentEventId,
-                ProjectId: snapshot.CurrentProjectId,
-                Payload: new
-                {
-                    lastCheckpointAt = now,
-                    stage = snapshot.PitchStage.ToString(),
-                    isPaused = snapshot.IsPaused,
-                    turnedChairs = snapshot.TurnedChairs
-                },
-                EventVersion: 1
-            ));
         }
+
+        _isCurrentRoundArchived = true;
+        roundNumber = context.RoundHistoryEntries.Count(entry => entry.EventId == round.EventId);
+        return round;
     }
+
+    private void PersistLifecycleSnapshot(ArenaDbContext context, ActiveSessionSnapshot snapshot)
+    {
+        var checkpointAt = DateTimeOffset.UtcNow;
+        lock (_dbPersistenceLock)
+        {
+            UpsertSnapshotEntity(context, snapshot, checkpointAt);
+            context.SaveChanges();
+        }
+
+        _lastCheckpointAt = checkpointAt;
+        PublishRecoveryCheckpoint(snapshot, checkpointAt);
+    }
+
+    private ActiveSessionSnapshot CreateLifecycleSnapshot(
+        string? eventId,
+        string? projectId,
+        PitchStage stage,
+        DateTimeOffset stageStartedAt,
+        int durationSeconds,
+        bool isPaused,
+        DateTimeOffset? pausedAt,
+        double totalPausedSeconds,
+        int[] turnedChairs,
+        DateTimeOffset lastUpdated) =>
+        CreateSnapshotUnderLock() with
+        {
+            CurrentEventId = eventId,
+            CurrentProjectId = projectId,
+            PitchStage = stage,
+            PitchStageStartedAt = stageStartedAt,
+            CurrentStageDurationSeconds = durationSeconds,
+            IsPaused = isPaused,
+            PausedAt = pausedAt,
+            TotalPausedSeconds = totalPausedSeconds,
+            TurnedChairs = turnedChairs,
+            RecoveredFromCrash = false,
+            InterruptedStage = null,
+            RecoveredAt = null,
+            LastUpdated = lastUpdated
+        };
 
     // =========================================================================
     // REHYDRATION ENGINE: BOOT & RESTAURAÇÃO DE CONTEXTO (Milestone 4B.3)
@@ -338,6 +412,53 @@ public class PostgresArenaProjectStore : IArenaProjectStore
                             _chairStates[chairId] = true;
                         }
                     }
+                }
+
+                if (_currentEventId != null &&
+                    _currentProjectId != null &&
+                    context.RoundHistoryEntries.AsNoTracking().FirstOrDefault(round =>
+                        round.Id == RoundIdentity.Create(_currentEventId, _currentProjectId, session.LastUpdated)) is { } archivedCheckpointRound)
+                {
+                    var recoveryTime = NextStateTimestamp(session.LastUpdated);
+                    _pitchStageStartedAt = archivedCheckpointRound.LastStageReached == PitchStage.Finished
+                        ? archivedCheckpointRound.EndedAt
+                        : recoveryTime;
+                    _stageDurationSeconds = 0;
+                    _isTimerPaused = false;
+                    _timerPausedAt = null;
+                    _totalPausedSeconds = 0.0;
+                    _recoveredFromCrash = false;
+                    _interruptedStage = null;
+                    _recoveredAt = null;
+                    _lastUpdated = recoveryTime;
+
+                    if (archivedCheckpointRound.LastStageReached == PitchStage.Finished)
+                    {
+                        _pitchStage = PitchStage.Finished;
+                        _isCurrentRoundArchived = true;
+                        _hasReachedVoting = true;
+                        var completedProject = context.Projects.FirstOrDefault(project => project.Id == _currentProjectId);
+                        if (completedProject != null)
+                        {
+                            completedProject.Status = ProjectStatus.Completed;
+                            completedProject.PresentationEndedAt ??= archivedCheckpointRound.EndedAt;
+                            completedProject.UpdatedAt = recoveryTime;
+                        }
+                    }
+                    else
+                    {
+                        _pitchStage = PitchStage.Waiting;
+                        _isCurrentRoundArchived = false;
+                        _hasReachedVoting = false;
+                        _currentRoundStartedAt = recoveryTime;
+                        for (var chairId = 1; chairId <= 5; chairId++)
+                        {
+                            _chairStates[chairId] = false;
+                        }
+                    }
+
+                    context.SaveChanges();
+                    postRecoverySnapshot = CreateSnapshotUnderLock();
                 }
             }
 
@@ -654,6 +775,16 @@ public class PostgresArenaProjectStore : IArenaProjectStore
     {
         lock (_contextLock)
         {
+            using var context = _contextFactory.CreateDbContext();
+            var currentEvent = _currentEventId == null
+                ? null
+                : context.Events.AsNoTracking().FirstOrDefault(e => e.Id == _currentEventId);
+            var currentProject = _currentProjectId == null
+                ? null
+                : context.Projects.AsNoTracking().FirstOrDefault(p => p.Id == _currentProjectId);
+            var isTimedStage = _pitchStage is PitchStage.PitchRunning or PitchStage.QA or PitchStage.VotingOpen;
+            var isExpired = isTimedStage && CalculateRemainingSeconds() <= 0;
+
             return new ActiveContext
             {
                 CurrentEventId = _currentEventId,
@@ -668,6 +799,15 @@ public class PostgresArenaProjectStore : IArenaProjectStore
                 InterruptedStage = _interruptedStage,
                 RecoveredAt = _recoveredAt,
                 LastCheckpointAt = _lastCheckpointAt,
+                IsVotingAllowed =
+                    currentEvent is not null &&
+                    currentEvent.Status == EventStatus.Active &&
+                    currentProject is not null &&
+                    currentProject.Status == ProjectStatus.Current &&
+                    currentProject.EventId == currentEvent.Id &&
+                    _pitchStage == PitchStage.VotingOpen &&
+                    !_isTimerPaused &&
+                    !isExpired,
                 LastUpdated = _lastUpdated
             };
         }
@@ -824,53 +964,69 @@ public class PostgresArenaProjectStore : IArenaProjectStore
                 return new SelectProjectResult(false, null, null, $"Projeto '{projectId}' pertence a outro evento.");
             }
 
-            // Arquiva a rodada anterior caso estivesse em andamento
-            if (_currentProjectId != null && _currentProjectId != projectId && !_isCurrentRoundArchived)
+            var previousStage = _pitchStage;
+            var shouldArchive = ShouldArchiveCurrentRound();
+            archivedRound = PersistCurrentRoundArchive(
+                context,
+                _currentProjectId == projectId ? "ProjectRestart" : "ProjectSwitch",
+                out archivedRoundNumber);
+            if (shouldArchive && archivedRound == null && !_isCurrentRoundArchived)
             {
-                archivedRound = ArchiveCurrentRoundInternal(context, "Mudança de Projeto no Palco");
+                return new SelectProjectResult(false, null, null, "A rodada ativa não pôde ser arquivada; o projeto e as cadeiras foram preservados.");
             }
 
-            if (_currentProjectId != null)
+            var now = DateTimeOffset.UtcNow;
+            var nextStateAt = NextStateTimestamp(_lastUpdated);
+            var isRestart = _currentProjectId == projectId;
+
+            if (!isRestart && _currentProjectId != null)
             {
                 previousProj = context.Projects.FirstOrDefault(p => p.Id == _currentProjectId);
-                if (previousProj != null && previousProj.Id != projectId)
+                if (previousProj?.Status == ProjectStatus.Current)
                 {
-                    previousProj.Status = ProjectStatus.Completed;
-                    previousProj.PresentationEndedAt = DateTimeOffset.UtcNow;
-                    previousProj.UpdatedAt = DateTimeOffset.UtcNow;
+                    previousProj.Status = previousStage == PitchStage.Finished
+                        ? ProjectStatus.Completed
+                        : ProjectStatus.Pending;
+                    previousProj.PresentationEndedAt ??= now;
+                    previousProj.UpdatedAt = now;
                 }
             }
 
             newProj.Status = ProjectStatus.Current;
-            newProj.PresentationStartedAt = DateTimeOffset.UtcNow;
-            newProj.UpdatedAt = DateTimeOffset.UtcNow;
+            newProj.PresentationStartedAt = now;
+            newProj.UpdatedAt = now;
 
-            context.SaveChanges();
-            if (archivedRound != null)
-            {
-                archivedRoundNumber = context.RoundHistoryEntries.Count(r => r.EventId == archivedRound.EventId);
-            }
+            snapshot = CreateLifecycleSnapshot(
+                newProj.EventId,
+                projectId,
+                PitchStage.Waiting,
+                nextStateAt,
+                0,
+                false,
+                null,
+                0.0,
+                Array.Empty<int>(),
+                nextStateAt);
+            PersistLifecycleSnapshot(context, snapshot);
 
+            _currentEventId = newProj.EventId;
             _currentProjectId = projectId;
             _pitchStage = PitchStage.Waiting;
-            _pitchStageStartedAt = DateTimeOffset.UtcNow;
+            _pitchStageStartedAt = nextStateAt;
+            _stageDurationSeconds = 0;
             _isTimerPaused = false;
             _timerPausedAt = null;
             _totalPausedSeconds = 0.0;
             _isCurrentRoundArchived = false;
             _hasReachedVoting = false;
-            _currentRoundStartedAt = DateTimeOffset.UtcNow;
-            _lastUpdated = DateTimeOffset.UtcNow;
-
+            _currentRoundStartedAt = nextStateAt;
+            _lastUpdated = nextStateAt;
             ResetChairsInternal();
-            snapshot = CreateSnapshotUnderLock();
         }
-
-        PersistSnapshot(snapshot);
 
         if (archivedRound != null && archivedRoundNumber > 0)
         {
-            OnRoundArchived(archivedRound, archivedRoundNumber, "Mudança de Projeto no Palco");
+            OnRoundArchived(archivedRound, archivedRoundNumber, archivedRound.Notes ?? "ProjectSwitch");
         }
 
         if (previousProj != null && previousProj.Id != projectId)
@@ -945,6 +1101,9 @@ public class PostgresArenaProjectStore : IArenaProjectStore
         evt.UpdatedAt = DateTimeOffset.UtcNow;
         context.Events.Add(evt);
         context.SaveChanges();
+        var persistedEvent = context.Events
+            .AsNoTracking()
+            .First(e => e.Id == evt.Id);
 
         _auditPublisher?.Publish(new AuditEventRecord(
             EventType: "EventCreated",
@@ -957,41 +1116,66 @@ public class PostgresArenaProjectStore : IArenaProjectStore
             EventVersion: 1
         ));
 
-        return evt;
+        return persistedEvent;
     }
 
-    public bool UpdateEvent(Event evt)
+    public UpdateEventResult UpdateEvent(Event evt)
     {
-        using var context = _contextFactory.CreateDbContext();
-        var existing = context.Events.FirstOrDefault(e => e.Id == evt.Id);
-        if (existing == null) return false;
+        lock (_contextLock)
+        {
+            using var context = _contextFactory.CreateDbContext();
+            var existing = context.Events.FirstOrDefault(e => e.Id == evt.Id);
+            if (existing == null)
+            {
+                return new UpdateEventResult(false, NotFound: true, ErrorMessage: "Evento não encontrado.");
+            }
 
-        var beforeState = new { title = existing.Title, status = existing.Status.ToString() };
+            if (existing.UpdatedAt != evt.UpdatedAt)
+            {
+                return new UpdateEventResult(
+                    false,
+                    Conflict: true,
+                    ErrorMessage: "O evento foi atualizado por outra operação. Recarregue-o antes de salvar.");
+            }
 
-        existing.Title = evt.Title;
-        existing.Description = evt.Description;
-        existing.ScheduledDate = evt.ScheduledDate.ToUniversalTime();
-        existing.Status = evt.Status;
-        existing.Branding = evt.Branding;
-        existing.Timers = evt.Timers;
-        existing.PresentationRules = evt.PresentationRules;
-        existing.UpdatedAt = DateTimeOffset.UtcNow;
+            if (_currentEventId == evt.Id &&
+                PresentationPolicy.IsPresentationInProgress(_pitchStage) &&
+                existing.PresentationRules != evt.PresentationRules)
+            {
+                return new UpdateEventResult(
+                    false,
+                    Conflict: true,
+                    ErrorMessage: "As regras de apresentação não podem ser alteradas durante uma apresentação ativa.");
+            }
 
-        context.SaveChanges();
+            var beforeState = new { title = existing.Title, status = existing.Status.ToString() };
 
-        _auditPublisher?.Publish(new AuditEventRecord(
-            EventType: "EventUpdated",
-            AggregateType: "Event",
-            AggregateId: evt.Id,
-            ArenaEventId: evt.Id,
-            ActorType: ActorType.Operator,
-            Payload: new { title = evt.Title, status = evt.Status.ToString() },
-            BeforeState: beforeState,
-            AfterState: new { title = evt.Title, status = evt.Status.ToString() },
-            EventVersion: 1
-        ));
+            existing.Title = evt.Title;
+            existing.Description = evt.Description;
+            existing.ScheduledDate = evt.ScheduledDate.ToUniversalTime();
+            existing.Status = evt.Status;
+            existing.Branding = evt.Branding;
+            existing.Timers = evt.Timers;
+            existing.PresentationRules = evt.PresentationRules;
+            var now = DateTimeOffset.UtcNow;
+            existing.UpdatedAt = now > existing.UpdatedAt ? now : existing.UpdatedAt.AddMilliseconds(1);
 
-        return true;
+            context.SaveChanges();
+
+            _auditPublisher?.Publish(new AuditEventRecord(
+                EventType: "EventUpdated",
+                AggregateType: "Event",
+                AggregateId: evt.Id,
+                ArenaEventId: evt.Id,
+                ActorType: ActorType.Operator,
+                Payload: new { title = evt.Title, status = evt.Status.ToString() },
+                BeforeState: beforeState,
+                AfterState: new { title = evt.Title, status = evt.Status.ToString() },
+                EventVersion: 1
+            ));
+
+            return new UpdateEventResult(true);
+        }
     }
 
     public bool DeleteEvent(string eventId)
@@ -1033,47 +1217,90 @@ public class PostgresArenaProjectStore : IArenaProjectStore
             return new ActivateEventResult(false, null, null, $"Evento '{eventId}' não encontrado.");
         }
 
-        if (targetEvent.Status == EventStatus.Active)
-        {
-            return new ActivateEventResult(true, targetEvent, null);
-        }
-
         Event? previousActiveEvent = null;
-        var activeEvents = context.Events.Where(e => e.Status == EventStatus.Active).ToList();
-        foreach (var act in activeEvents)
-        {
-            act.Status = previousEventStatus;
-            act.UpdatedAt = DateTimeOffset.UtcNow;
-            previousActiveEvent = act;
-        }
-
-        targetEvent.Status = EventStatus.Active;
-        targetEvent.UpdatedAt = DateTimeOffset.UtcNow;
-
-        context.SaveChanges();
-
+        Round? archivedRound;
+        int archivedRoundNumber;
         ActiveSessionSnapshot snapshot;
+
         lock (_contextLock)
         {
+            if (_currentEventId == eventId && targetEvent.Status == EventStatus.Active)
+            {
+                return new ActivateEventResult(true, targetEvent, null);
+            }
+
+            var previousStage = _pitchStage;
+            var shouldArchive = ShouldArchiveCurrentRound();
+            archivedRound = PersistCurrentRoundArchive(context, "EventActivation", out archivedRoundNumber);
+            if (shouldArchive && archivedRound == null && !_isCurrentRoundArchived)
+            {
+                return new ActivateEventResult(
+                    false,
+                    null,
+                    null,
+                    "A rodada ativa não pôde ser arquivada; o evento e as cadeiras foram preservados.");
+            }
+
+            var now = DateTimeOffset.UtcNow;
+            if (_currentEventId != null && _currentEventId != eventId)
+            {
+                previousActiveEvent = context.Events.FirstOrDefault(evt => evt.Id == _currentEventId);
+                if (previousActiveEvent != null)
+                {
+                    previousActiveEvent.Status = previousEventStatus;
+                    previousActiveEvent.UpdatedAt = now;
+                }
+            }
+
+            if (_currentProjectId != null)
+            {
+                var previousProject = context.Projects.FirstOrDefault(project => project.Id == _currentProjectId);
+                if (previousProject?.Status == ProjectStatus.Current)
+                {
+                    previousProject.Status = previousStage == PitchStage.Finished
+                        ? ProjectStatus.Completed
+                        : ProjectStatus.Pending;
+                    previousProject.PresentationEndedAt ??= now;
+                    previousProject.UpdatedAt = now;
+                }
+            }
+
+            targetEvent.Status = EventStatus.Active;
+            targetEvent.UpdatedAt = now;
+
+            var nextStateAt = NextStateTimestamp(_lastUpdated);
+            snapshot = CreateLifecycleSnapshot(
+                targetEvent.Id,
+                null,
+                PitchStage.Waiting,
+                nextStateAt,
+                0,
+                false,
+                null,
+                0.0,
+                Array.Empty<int>(),
+                nextStateAt);
+            PersistLifecycleSnapshot(context, snapshot);
+
             _currentEventId = targetEvent.Id;
-            var firstProject = context.Projects.AsNoTracking()
-                .Where(p => p.EventId == targetEvent.Id)
-                .OrderBy(p => p.OrderIndex)
-                .FirstOrDefault();
-            _currentProjectId = firstProject?.Id;
+            _currentProjectId = null;
             _pitchStage = PitchStage.Waiting;
-            _pitchStageStartedAt = DateTimeOffset.UtcNow;
+            _pitchStageStartedAt = nextStateAt;
+            _stageDurationSeconds = 0;
             _isTimerPaused = false;
             _timerPausedAt = null;
             _totalPausedSeconds = 0.0;
             _isCurrentRoundArchived = false;
-            _lastUpdated = DateTimeOffset.UtcNow;
-
+            _hasReachedVoting = false;
+            _currentRoundStartedAt = nextStateAt;
+            _lastUpdated = nextStateAt;
             ResetChairsInternal();
-            snapshot = CreateSnapshotUnderLock();
         }
 
-        PersistSnapshot(snapshot);
+        if (archivedRound != null && archivedRoundNumber > 0)
+        {
+            OnRoundArchived(archivedRound, archivedRoundNumber, "EventActivation");
+        }
 
         _auditPublisher?.Publish(new AuditEventRecord(
             EventType: "EventActivated",
@@ -1098,52 +1325,93 @@ public class PostgresArenaProjectStore : IArenaProjectStore
             EventVersion: 1
         ));
 
-        return new ActivateEventResult(true, targetEvent, previousActiveEvent);
+        return new ActivateEventResult(true, targetEvent, previousActiveEvent, ArchivedRound: archivedRound);
     }
 
-    public Event? FinishEvent(string eventId)
+    public FinishEventResult FinishEvent(string eventId)
     {
         using var context = _contextFactory.CreateDbContext();
         var target = context.Events.FirstOrDefault(e => e.Id == eventId);
-        if (target == null) return null;
+        if (target == null)
+        {
+            return new FinishEventResult(false, ErrorMessage: "Evento não encontrado.", NotFound: true);
+        }
 
-        target.Status = EventStatus.Finished;
-        target.UpdatedAt = DateTimeOffset.UtcNow;
-        context.SaveChanges();
-
-        ActiveSessionSnapshot? snapshotToPersist = null;
         Round? archivedRound = null;
         int archivedRoundNumber = 0;
+
         lock (_contextLock)
         {
             if (_currentEventId == eventId)
             {
-                if (!_isCurrentRoundArchived && _currentProjectId != null)
+                var previousStage = _pitchStage;
+                var shouldArchive = ShouldArchiveCurrentRound();
+                archivedRound = PersistCurrentRoundArchive(
+                    context,
+                    "EventFinish",
+                    out archivedRoundNumber);
+                if (shouldArchive && archivedRound == null && !_isCurrentRoundArchived)
                 {
-                    archivedRound = ArchiveCurrentRoundInternal(context, "Encerramento do Evento");
-                    if (archivedRound != null)
+                    return new FinishEventResult(
+                        false,
+                        ErrorMessage: "A rodada ativa não pôde ser arquivada; o evento e as cadeiras foram preservados.");
+                }
+
+                var now = DateTimeOffset.UtcNow;
+                if (_currentProjectId != null)
+                {
+                    var activeProject = context.Projects.FirstOrDefault(project => project.Id == _currentProjectId);
+                    if (activeProject?.Status == ProjectStatus.Current)
                     {
-                        context.SaveChanges();
-                        archivedRoundNumber = context.RoundHistoryEntries.Count(r => r.EventId == archivedRound.EventId);
+                        activeProject.Status = previousStage == PitchStage.Finished
+                            ? ProjectStatus.Completed
+                            : ProjectStatus.Pending;
+                        activeProject.PresentationEndedAt ??= now;
+                        activeProject.UpdatedAt = now;
                     }
                 }
+
+                target.Status = EventStatus.Finished;
+                target.UpdatedAt = now;
+                var nextStateAt = NextStateTimestamp(_lastUpdated);
+                var snapshot = CreateLifecycleSnapshot(
+                    null,
+                    null,
+                    PitchStage.Waiting,
+                    nextStateAt,
+                    0,
+                    false,
+                    null,
+                    0.0,
+                    Array.Empty<int>(),
+                    nextStateAt);
+                PersistLifecycleSnapshot(context, snapshot);
+
                 _currentEventId = null;
                 _currentProjectId = null;
                 _pitchStage = PitchStage.Waiting;
-                _lastUpdated = DateTimeOffset.UtcNow;
+                _pitchStageStartedAt = nextStateAt;
+                _stageDurationSeconds = 0;
+                _isTimerPaused = false;
+                _timerPausedAt = null;
+                _totalPausedSeconds = 0.0;
+                _isCurrentRoundArchived = false;
+                _hasReachedVoting = false;
+                _currentRoundStartedAt = nextStateAt;
+                _lastUpdated = nextStateAt;
                 ResetChairsInternal();
-                snapshotToPersist = CreateSnapshotUnderLock();
             }
-        }
-
-        if (snapshotToPersist != null)
-        {
-            PersistSnapshot(snapshotToPersist);
+            else
+            {
+                target.Status = EventStatus.Finished;
+                target.UpdatedAt = DateTimeOffset.UtcNow;
+                context.SaveChanges();
+            }
         }
 
         if (archivedRound != null && archivedRoundNumber > 0)
         {
-            OnRoundArchived(archivedRound, archivedRoundNumber, "Encerramento do Evento");
+            OnRoundArchived(archivedRound, archivedRoundNumber, "EventFinish");
         }
 
         _auditPublisher?.Publish(new AuditEventRecord(
@@ -1157,7 +1425,7 @@ public class PostgresArenaProjectStore : IArenaProjectStore
             EventVersion: 1
         ));
 
-        return target;
+        return new FinishEventResult(true, target, archivedRound);
     }
 
     public ArchiveEventResult ArchiveEvent(string eventId)
@@ -1623,22 +1891,43 @@ public class PostgresArenaProjectStore : IArenaProjectStore
 
     public Round? ArchiveCurrentRound(string reason = "Manual")
     {
-        Round? round = null;
-        int roundNumber = 1;
-
+        Round? round;
+        int roundNumber;
         lock (_contextLock)
         {
-            if (_isCurrentRoundArchived) return null;
             using var context = _contextFactory.CreateDbContext();
-            round = ArchiveCurrentRoundInternal(context, reason);
-            if (round != null)
+            var shouldArchive = ShouldArchiveCurrentRound();
+            round = PersistCurrentRoundArchive(context, reason, out roundNumber);
+            if (shouldArchive && round == null && !_isCurrentRoundArchived)
             {
-                context.SaveChanges();
-                roundNumber = context.RoundHistoryEntries.Count(r => r.EventId == round.EventId);
+                return null;
+            }
+
+            if (round != null || (_isCurrentRoundArchived && GetActiveChairCount() > 0))
+            {
+                var nextStateAt = NextStateTimestamp(_lastUpdated);
+                var snapshot = CreateLifecycleSnapshot(
+                    _currentEventId,
+                    _currentProjectId,
+                    _pitchStage,
+                    _pitchStageStartedAt ?? nextStateAt,
+                    _stageDurationSeconds,
+                    _isTimerPaused,
+                    _timerPausedAt,
+                    _totalPausedSeconds,
+                    Array.Empty<int>(),
+                    nextStateAt);
+                PersistLifecycleSnapshot(context, snapshot);
+
+                ResetChairsInternal();
+                _lastUpdated = nextStateAt;
+                _isCurrentRoundArchived = false;
+                _hasReachedVoting = _pitchStage is PitchStage.VotingOpen or PitchStage.VotingClosed;
+                _currentRoundStartedAt = nextStateAt;
             }
         }
 
-        if (round != null)
+        if (round != null && roundNumber > 0)
         {
             OnRoundArchived(round, roundNumber, reason);
         }
@@ -1735,15 +2024,37 @@ public class PostgresArenaProjectStore : IArenaProjectStore
         }
     }
 
+    private DateTimeOffset NextStateTimestamp(DateTimeOffset current)
+    {
+        var now = DateTimeOffset.UtcNow;
+        return now > current ? now : current.AddMilliseconds(1);
+    }
+
+    private bool ShouldArchiveCurrentRound() =>
+        !_isCurrentRoundArchived &&
+        _currentProjectId != null &&
+        (PresentationPolicy.IsPresentationInProgress(_pitchStage) || GetActiveChairCount() > 0);
+
     private Round? ArchiveCurrentRoundInternal(
         ArenaDbContext context,
         string reason,
-        bool presentationCompleted = false)
+        bool presentationCompleted = false,
+        PitchStage? lastStageReached = null,
+        DateTimeOffset? roundVersion = null)
     {
-        if (_currentProjectId == null || _currentEventId == null) return null;
+        if (_isCurrentRoundArchived || _currentProjectId == null || _currentEventId == null) return null;
 
         var project = context.Projects.AsNoTracking().FirstOrDefault(p => p.Id == _currentProjectId);
         var currentEvent = context.Events.AsNoTracking().FirstOrDefault(e => e.Id == _currentEventId);
+        if (project == null || currentEvent == null) return null;
+
+        var version = roundVersion ?? _lastUpdated;
+        var roundId = RoundIdentity.Create(_currentEventId, _currentProjectId, version);
+        if (context.RoundHistoryEntries.Any(round => round.Id == roundId))
+        {
+            _isCurrentRoundArchived = true;
+            return null;
+        }
 
         var turnedChairs = _chairStates.Where(kvp => kvp.Value).Select(kvp => kvp.Key).OrderBy(c => c).ToList();
         var turnedCount = turnedChairs.Count;
@@ -1752,7 +2063,7 @@ public class PostgresArenaProjectStore : IArenaProjectStore
         RoundResult result;
         RoundApprovalMode approvalMode;
 
-        if (!_hasReachedVoting && !presentationCompleted)
+        if (!presentationCompleted)
         {
             result = RoundResult.Inconclusive;
             approvalMode = RoundApprovalMode.None;
@@ -1781,14 +2092,14 @@ public class PostgresArenaProjectStore : IArenaProjectStore
             }
         }
 
-        var startedAt = _currentRoundStartedAt ?? DateTimeOffset.UtcNow;
+        var startedAt = _currentRoundStartedAt ?? project.PresentationStartedAt ?? DateTimeOffset.UtcNow;
         var endedAt = DateTimeOffset.UtcNow;
         var duration = Math.Max(0, (endedAt - startedAt).TotalSeconds);
         var effectiveDuration = Math.Max(0, duration - _totalPausedSeconds);
 
         var round = new Round
         {
-            Id = Guid.NewGuid().ToString("N")[..8],
+            Id = roundId,
             EventId = _currentEventId,
             ProjectId = _currentProjectId,
             ProjectTitle = project?.Title ?? "Projeto Desconhecido",
@@ -1798,11 +2109,14 @@ public class PostgresArenaProjectStore : IArenaProjectStore
             EndedAt = endedAt,
             DurationSeconds = Math.Round(duration, 2),
             EffectiveDurationSeconds = Math.Round(effectiveDuration, 2),
-            LastStageReached = _pitchStage,
+            LastStageReached = lastStageReached ?? _pitchStage,
             TurnedChairs = turnedChairs,
             TurnedChairCount = turnedCount,
             TotalChairs = 5,
             TimerConfig = currentEvent?.Timers ?? new TimerConfig(),
+            PresentationRulesSnapshot = currentEvent?.PresentationRules is { } presentationRules
+                ? presentationRules with { }
+                : null,
             TotalPausedSeconds = Math.Round(_totalPausedSeconds, 2),
             ArchivedAt = DateTimeOffset.UtcNow,
             Result = result,
@@ -1811,7 +2125,6 @@ public class PostgresArenaProjectStore : IArenaProjectStore
         };
 
         context.RoundHistoryEntries.Add(round);
-        _isCurrentRoundArchived = true;
         return round;
     }
 
@@ -1822,12 +2135,20 @@ public class PostgresArenaProjectStore : IArenaProjectStore
     {
         lock (_contextLock)
         {
-            Event? currentEvent = null;
-            if (_currentEventId != null)
-            {
-                using var context = _contextFactory.CreateDbContext();
-                currentEvent = context.Events.AsNoTracking().FirstOrDefault(e => e.Id == _currentEventId);
-            }
+            using var context = _contextFactory.CreateDbContext();
+            var currentEvent = _currentEventId == null
+                ? null
+                : context.Events.AsNoTracking().FirstOrDefault(e => e.Id == _currentEventId);
+            var currentProject = _currentProjectId == null
+                ? null
+                : context.Projects.AsNoTracking().FirstOrDefault(p => p.Id == _currentProjectId);
+            var eventIsActive = currentEvent is not null &&
+                currentEvent.Id == _currentEventId &&
+                currentEvent.Status == EventStatus.Active;
+            var projectIsActive = currentProject is not null &&
+                currentProject.Id == _currentProjectId &&
+                currentProject.Status == ProjectStatus.Current &&
+                currentProject.EventId == currentEvent?.Id;
 
             double elapsed = 0.0;
             if (_pitchStageStartedAt.HasValue && _pitchStage != PitchStage.Waiting)
@@ -1837,8 +2158,25 @@ public class PostgresArenaProjectStore : IArenaProjectStore
             }
 
             var remaining = Math.Max(0, _stageDurationSeconds - elapsed);
-            var isExpired = _stageDurationSeconds > 0 && remaining <= 0;
-            var isVotingAllowed = _pitchStage == PitchStage.VotingOpen && !_isTimerPaused && !isExpired;
+            var isTimedStage = _pitchStage is PitchStage.PitchRunning or PitchStage.QA or PitchStage.VotingOpen;
+            var isExpired = isTimedStage && remaining <= 0;
+            var isVotingAllowed = eventIsActive &&
+                projectIsActive &&
+                _pitchStage == PitchStage.VotingOpen &&
+                !_isTimerPaused &&
+                !isExpired;
+            var allowedTransitions = PresentationPolicy.GetAllowedTransitions(
+                _pitchStage,
+                currentEvent?.PresentationRules,
+                eventIsActive,
+                projectIsActive);
+            var chairPressDenialReason = PresentationPolicy.GetChairPressDenialReason(
+                currentEvent?.PresentationRules,
+                _pitchStage,
+                eventIsActive,
+                projectIsActive,
+                _isTimerPaused,
+                isExpired);
 
             return new PitchStateDto(
                 _currentProjectId,
@@ -1852,11 +2190,13 @@ public class PostgresArenaProjectStore : IArenaProjectStore
                 _isTimerPaused,
                 isExpired,
                 isVotingAllowed,
-                PresentationPolicy.GetAllowedTransitions(_pitchStage, currentEvent?.PresentationRules),
+                allowedTransitions,
                 _recoveredFromCrash,
                 _interruptedStage,
                 _recoveredAt,
-                _lastCheckpointAt
+                _lastCheckpointAt,
+                chairPressDenialReason is null,
+                chairPressDenialReason
             );
         }
     }
@@ -1865,8 +2205,10 @@ public class PostgresArenaProjectStore : IArenaProjectStore
     {
         Round? archivedRound = null;
         int archivedRoundNumber = 0;
-        ActiveSessionSnapshot? snapshotToPersist = null;
         PitchStage previousStage;
+        DateTimeOffset nextStageAt;
+        int nextStageDuration;
+        string? archivedRoundReason = null;
 
         lock (_contextLock)
         {
@@ -1898,8 +2240,47 @@ public class PostgresArenaProjectStore : IArenaProjectStore
             var currentEvent = _currentEventId == null
                 ? null
                 : context.Events.AsNoTracking().FirstOrDefault(e => e.Id == _currentEventId);
+            var currentProject = _currentProjectId == null
+                ? null
+                : context.Projects.AsNoTracking().FirstOrDefault(p => p.Id == _currentProjectId);
+            var eventIsActive = currentEvent is not null &&
+                currentEvent.Id == _currentEventId &&
+                currentEvent.Status == EventStatus.Active;
+            var projectIsActive = currentProject is not null &&
+                currentProject.Id == _currentProjectId &&
+                currentProject.Status == ProjectStatus.Current &&
+                currentProject.EventId == currentEvent?.Id;
 
-            if (!PresentationPolicy.IsValidTransition(_pitchStage, targetStage, currentEvent?.PresentationRules))
+            if (!eventIsActive)
+            {
+                return new PitchTransitionResult(
+                    Success: false,
+                    PreviousStage: _pitchStage,
+                    CurrentStage: _pitchStage,
+                    StartedAt: _pitchStageStartedAt,
+                    ErrorMessage: "Nenhum evento ativo no momento.",
+                    NoActiveEvent: true
+                );
+            }
+
+            if (!projectIsActive)
+            {
+                return new PitchTransitionResult(
+                    Success: false,
+                    PreviousStage: _pitchStage,
+                    CurrentStage: _pitchStage,
+                    StartedAt: _pitchStageStartedAt,
+                    ErrorMessage: "Nenhum projeto ativo selecionado no momento.",
+                    NoActiveProject: true
+                );
+            }
+
+            if (!PresentationPolicy.IsValidTransition(
+                    _pitchStage,
+                    targetStage,
+                    currentEvent?.PresentationRules,
+                    eventIsActive,
+                    projectIsActive))
             {
                 return new PitchTransitionResult(
                     Success: false,
@@ -1912,16 +2293,8 @@ public class PostgresArenaProjectStore : IArenaProjectStore
             }
 
             previousStage = _pitchStage;
-            _pitchStage = targetStage;
-            _pitchStageStartedAt = DateTimeOffset.UtcNow;
-            _isTimerPaused = false;
-            _timerPausedAt = null;
-            _totalPausedSeconds = 0.0;
-            _lastUpdated = DateTimeOffset.UtcNow;
-
             var timers = currentEvent?.Timers ?? new TimerConfig();
-
-            _stageDurationSeconds = targetStage switch
+            nextStageDuration = targetStage switch
             {
                 PitchStage.PitchRunning => timers.PitchDurationSeconds,
                 PitchStage.QA => timers.QaDurationSeconds,
@@ -1929,43 +2302,92 @@ public class PostgresArenaProjectStore : IArenaProjectStore
                 _ => 0
             };
 
-            if (targetStage == PitchStage.VotingOpen)
+            nextStageAt = DateTimeOffset.UtcNow;
+            var nextStateAt = NextStateTimestamp(_lastUpdated);
+            var roundVersion = _lastUpdated;
+            var isInterruptionReset = previousStage == PitchStage.PitchRunning && targetStage == PitchStage.Waiting;
+
+            if (isInterruptionReset || targetStage == PitchStage.Finished)
             {
-                _hasReachedVoting = true;
+                var shouldArchive = ShouldArchiveCurrentRound();
+                archivedRoundReason = isInterruptionReset ? "PitchRunningToWaiting" : "Finished";
+                archivedRound = PersistCurrentRoundArchive(
+                    context,
+                    archivedRoundReason,
+                    out archivedRoundNumber,
+                    presentationCompleted: targetStage == PitchStage.Finished,
+                    lastStageReached: targetStage == PitchStage.Finished ? PitchStage.Finished : previousStage,
+                    roundVersion: roundVersion);
+                if (shouldArchive && archivedRound == null && !_isCurrentRoundArchived)
+                {
+                    return new PitchTransitionResult(
+                        Success: false,
+                        PreviousStage: previousStage,
+                        CurrentStage: previousStage,
+                        StartedAt: _pitchStageStartedAt,
+                        ErrorMessage: "A rodada ativa não pôde ser arquivada; o estágio e as cadeiras foram preservados.");
+                }
             }
 
-            if (targetStage == PitchStage.Finished)
+            if (targetStage == PitchStage.Finished && _currentProjectId != null)
             {
                 var project = context.Projects.FirstOrDefault(p => p.Id == _currentProjectId);
                 if (project != null)
                 {
                     project.Status = ProjectStatus.Completed;
-                    project.PresentationEndedAt ??= DateTimeOffset.UtcNow;
-                    project.UpdatedAt = DateTimeOffset.UtcNow;
-                }
-
-                if (!_isCurrentRoundArchived)
-                {
-                    archivedRound = ArchiveCurrentRoundInternal(context, "Finished", presentationCompleted: true);
-                }
-                context.SaveChanges();
-                if (archivedRound != null)
-                {
-                    archivedRoundNumber = context.RoundHistoryEntries.Count(r => r.EventId == archivedRound.EventId);
+                    project.PresentationEndedAt ??= nextStageAt;
+                    project.UpdatedAt = nextStageAt;
                 }
             }
 
-            snapshotToPersist = CreateSnapshotUnderLock();
-        }
+            var nextHasReachedVoting = targetStage == PitchStage.Waiting
+                ? false
+                : _hasReachedVoting || targetStage == PitchStage.VotingOpen;
+            var nextChairs = isInterruptionReset
+                ? Array.Empty<int>()
+                : _chairStates.Where(chair => chair.Value).Select(chair => chair.Key).OrderBy(id => id).ToArray();
+            var snapshot = CreateSnapshotUnderLock() with
+            {
+                PitchStage = targetStage,
+                PitchStageStartedAt = nextStageAt,
+                CurrentStageDurationSeconds = nextStageDuration,
+                IsPaused = false,
+                PausedAt = null,
+                TotalPausedSeconds = 0.0,
+                TurnedChairs = nextChairs,
+                LastUpdated = nextStateAt,
+                RecoveredFromCrash = false,
+                InterruptedStage = null,
+                RecoveredAt = null
+            };
+            PersistLifecycleSnapshot(context, snapshot);
 
-        if (snapshotToPersist != null)
-        {
-            PersistSnapshot(snapshotToPersist);
+            _pitchStage = targetStage;
+            _pitchStageStartedAt = nextStageAt;
+            _stageDurationSeconds = nextStageDuration;
+            _isTimerPaused = false;
+            _timerPausedAt = null;
+            _totalPausedSeconds = 0.0;
+            _lastUpdated = nextStateAt;
+            _hasReachedVoting = nextHasReachedVoting;
+            _recoveredFromCrash = false;
+            _interruptedStage = null;
+            _recoveredAt = null;
+            if (isInterruptionReset)
+            {
+                ResetChairsInternal();
+                _isCurrentRoundArchived = false;
+                _currentRoundStartedAt = nextStateAt;
+            }
+            else if (targetStage == PitchStage.Finished)
+            {
+                _isCurrentRoundArchived = true;
+            }
         }
 
         if (archivedRound != null && archivedRoundNumber > 0)
         {
-            OnRoundArchived(archivedRound, archivedRoundNumber, "Finished");
+            OnRoundArchived(archivedRound, archivedRoundNumber, archivedRoundReason ?? "Finished");
         }
 
         // Instrumentação do ciclo de vida do Pitch (Milestone 4C.3)
@@ -2036,47 +2458,68 @@ public class PostgresArenaProjectStore : IArenaProjectStore
 
     public PitchResetResult ResetPitch()
     {
-        ActiveSessionSnapshot snapshot;
-        PitchResetResult result;
-
         lock (_contextLock)
         {
+            using var context = _contextFactory.CreateDbContext();
+            var shouldArchive = ShouldArchiveCurrentRound();
+            var archivedRound = PersistCurrentRoundArchive(
+                context,
+                "PitchReset",
+                out _);
+            if ((shouldArchive && archivedRound == null && !_isCurrentRoundArchived) ||
+                (_currentProjectId == null && GetActiveChairCount() > 0))
+            {
+                return new PitchResetResult(
+                    false,
+                    _pitchStage,
+                    _pitchStageStartedAt ?? DateTimeOffset.UtcNow,
+                    _currentProjectId,
+                    ErrorMessage: "A rodada ativa não pôde ser arquivada; o estágio e as cadeiras foram preservados.");
+            }
+
+            var resetAt = NextStateTimestamp(_lastUpdated);
+            var snapshot = CreateLifecycleSnapshot(
+                _currentEventId,
+                _currentProjectId,
+                PitchStage.Waiting,
+                resetAt,
+                0,
+                false,
+                null,
+                0.0,
+                Array.Empty<int>(),
+                resetAt);
+            PersistLifecycleSnapshot(context, snapshot);
+
             _pitchStage = PitchStage.Waiting;
-            _pitchStageStartedAt = DateTimeOffset.UtcNow;
+            _pitchStageStartedAt = resetAt;
             _stageDurationSeconds = 0;
             _isTimerPaused = false;
             _timerPausedAt = null;
             _totalPausedSeconds = 0.0;
-            _lastUpdated = DateTimeOffset.UtcNow;
+            _lastUpdated = resetAt;
             _hasReachedVoting = false;
             _isCurrentRoundArchived = false;
-
-            // Limpa metadados de recovery ao resetar
+            _currentRoundStartedAt = resetAt;
             _recoveredFromCrash = false;
             _interruptedStage = null;
             _recoveredAt = null;
-
             ResetChairsInternal();
-            snapshot = CreateSnapshotUnderLock();
 
-            result = new PitchResetResult(true, _pitchStage, _pitchStageStartedAt.Value, _currentProjectId);
+            _auditPublisher?.Publish(new AuditEventRecord(
+                EventType: "ActiveSessionUpdated",
+                AggregateType: "Session",
+                AggregateId: "singleton-1",
+                ArenaEventId: _currentEventId,
+                ProjectId: _currentProjectId,
+                ActorType: ActorType.Operator,
+                Payload: new { action = "ResetPitch", stage = "Waiting", projectId = _currentProjectId },
+                AfterState: new { stage = "Waiting" },
+                EventVersion: 1
+            ));
+
+            return new PitchResetResult(true, _pitchStage, _pitchStageStartedAt.Value, _currentProjectId, archivedRound);
         }
-
-        PersistSnapshot(snapshot);
-
-        _auditPublisher?.Publish(new AuditEventRecord(
-            EventType: "ActiveSessionUpdated",
-            AggregateType: "Session",
-            AggregateId: "singleton-1",
-            ArenaEventId: _currentEventId,
-            ProjectId: _currentProjectId,
-            ActorType: ActorType.Operator,
-            Payload: new { action = "ResetPitch", stage = "Waiting", projectId = _currentProjectId },
-            AfterState: new { stage = "Waiting" },
-            EventVersion: 1
-        ));
-
-        return result;
     }
 
     public PitchTimerActionResult PausePitchTimer()
@@ -2259,12 +2702,19 @@ public class PostgresArenaProjectStore : IArenaProjectStore
 
             if (denialReason != null)
             {
-                return new ChairPressResult(false, true, false, false, chairId, GetActiveChairCount(), denialReason);
+                return new ChairPressResult(
+                    false,
+                    true,
+                    false,
+                    _chairStates[chairId],
+                    chairId,
+                    GetActiveChairCount(),
+                    denialReason);
             }
 
             if (_chairStates[chairId])
             {
-                return new ChairPressResult(false, false, false, true, chairId, GetActiveChairCount(), "Cadeira já acionada.");
+                return new ChairPressResult(true, false, false, true, chairId, GetActiveChairCount());
             }
 
             _chairStates[chairId] = true;
@@ -2318,21 +2768,57 @@ public class PostgresArenaProjectStore : IArenaProjectStore
         {
             _chairStates[i] = false;
         }
-        _lastUpdated = DateTimeOffset.UtcNow;
     }
 
-    public void ResetChairs()
+    public Round? ResetChairs()
     {
-        ActiveSessionSnapshot snapshot;
-        int activeBefore = 0;
+        Round? archivedRound;
+        int roundNumber;
+        int activeBefore;
         lock (_contextLock)
         {
             activeBefore = GetActiveChairCount();
+            if (_currentProjectId == null && activeBefore > 0)
+            {
+                throw new InvalidOperationException("Não é possível limpar cadeiras acionadas sem um projeto ativo para arquivar.");
+            }
+
+            using var context = _contextFactory.CreateDbContext();
+            var shouldArchive = ShouldArchiveCurrentRound();
+            archivedRound = PersistCurrentRoundArchive(context, "ManualChairReset", out roundNumber);
+            if (shouldArchive && archivedRound == null && !_isCurrentRoundArchived)
+            {
+                throw new InvalidOperationException("A rodada ativa não pôde ser arquivada; as cadeiras foram preservadas.");
+            }
+
+            var nextStateAt = NextStateTimestamp(_lastUpdated);
+            var snapshot = CreateLifecycleSnapshot(
+                _currentEventId,
+                _currentProjectId,
+                _pitchStage,
+                _pitchStageStartedAt ?? nextStateAt,
+                _stageDurationSeconds,
+                _isTimerPaused,
+                _timerPausedAt,
+                _totalPausedSeconds,
+                Array.Empty<int>(),
+                nextStateAt);
+            PersistLifecycleSnapshot(context, snapshot);
+
             ResetChairsInternal();
-            snapshot = CreateSnapshotUnderLock();
+            _lastUpdated = nextStateAt;
+            if (_pitchStage != PitchStage.Waiting && _pitchStage != PitchStage.Finished)
+            {
+                _isCurrentRoundArchived = false;
+                _hasReachedVoting = _pitchStage is PitchStage.VotingOpen or PitchStage.VotingClosed;
+                _currentRoundStartedAt = nextStateAt;
+            }
         }
 
-        PersistSnapshot(snapshot);
+        if (archivedRound != null && roundNumber > 0)
+        {
+            OnRoundArchived(archivedRound, roundNumber, "ManualChairReset");
+        }
 
         _auditPublisher?.Publish(new AuditEventRecord(
             EventType: "ChairReset",
@@ -2346,6 +2832,8 @@ public class PostgresArenaProjectStore : IArenaProjectStore
             AfterState: new { activeCount = 0 },
             EventVersion: 1
         ));
+
+        return archivedRound;
     }
 
     public IReadOnlyDictionary<int, bool> GetChairStates() => _chairStates;

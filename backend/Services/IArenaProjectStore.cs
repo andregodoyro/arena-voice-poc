@@ -14,9 +14,30 @@ public record SelectProjectResult(
 
 public record DeleteProjectResult(bool Success, bool IsActiveProject, bool NotFound);
 
-public record ActivateEventResult(bool Success, Event? ActivatedEvent, Event? PreviousEvent, string? ErrorMessage = null);
+public record ActivateEventResult(
+    bool Success,
+    Event? ActivatedEvent,
+    Event? PreviousEvent,
+    string? ErrorMessage = null,
+    Round? ArchivedRound = null
+);
+
+public record FinishEventResult(
+    bool Success,
+    Event? FinishedEvent = null,
+    Round? ArchivedRound = null,
+    string? ErrorMessage = null,
+    bool NotFound = false
+);
 
 public record ArchiveEventResult(bool Success, Event? ArchivedEvent, bool IsActiveEvent, string? ErrorMessage = null);
+
+public record UpdateEventResult(
+    bool Success,
+    bool NotFound = false,
+    bool Conflict = false,
+    string? ErrorMessage = null
+);
 
 public record PitchTransitionResult(
     bool Success,
@@ -26,14 +47,17 @@ public record PitchTransitionResult(
     string? ErrorMessage = null,
     bool IsInvalidTransition = false,
     bool NoActiveProject = false,
-    Round? ArchivedRound = null
+    Round? ArchivedRound = null,
+    bool NoActiveEvent = false
 );
 
 public record PitchResetResult(
     bool Success,
     PitchStage CurrentStage,
     DateTimeOffset StartedAt,
-    string? ProjectId
+    string? ProjectId,
+    Round? ArchivedRound = null,
+    string? ErrorMessage = null
 );
 
 public record PitchTimerActionResult(
@@ -71,7 +95,9 @@ public record PitchStateDto(
     bool RecoveredFromCrash = false,
     PitchStage? InterruptedStage = null,
     DateTimeOffset? RecoveredAt = null,
-    DateTimeOffset? LastCheckpointAt = null
+    DateTimeOffset? LastCheckpointAt = null,
+    bool CanChairPress = false,
+    string? ChairPressDenialReason = null
 );
 
 public record DeleteJudgeResult(
@@ -101,10 +127,10 @@ public interface IArenaProjectStore
     IReadOnlyList<Event> GetAllEvents(EventStatus? statusFilter = null);
     Event? GetEventById(string eventId);
     Event AddEvent(Event evt);
-    bool UpdateEvent(Event evt);
+    UpdateEventResult UpdateEvent(Event evt);
     bool DeleteEvent(string eventId);
     ActivateEventResult ActivateEvent(string eventId, EventStatus previousEventStatus = EventStatus.Ready);
-    Event? FinishEvent(string eventId);
+    FinishEventResult FinishEvent(string eventId);
     ArchiveEventResult ArchiveEvent(string eventId);
     Event? DuplicateEvent(string eventId);
 
@@ -118,7 +144,7 @@ public interface IArenaProjectStore
 
     // Cadeiras da Arena & Lockout (Milestone 3C)
     ChairPressResult TryTurnChair(int chairId, string source);
-    void ResetChairs();
+    Round? ResetChairs();
     IReadOnlyDictionary<int, bool> GetChairStates();
     int GetActiveChairCount();
 

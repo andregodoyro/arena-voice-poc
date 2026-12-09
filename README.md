@@ -146,7 +146,7 @@ O frontend é uma SPA reativa desenvolvida em **React 19**, **Vite** e **Tailwin
 | `DELETE` | `/api/projects/{id}` | Exclusão de projeto (bloqueia projeto ativo no palco) | `200 OK` / `409 Conflict` |
 | `POST` | `/api/projects/{id}/select` | Promoção atômica de startup para o palco e início de rodada | `200 OK` |
 | `POST` | `/api/upload` | Upload seguro de arquivos de mídia (PNG, JPG, WebP, SVG até 20MB) | `200 OK` / `400 Bad Request` |
-| `GET` | `/api/pitch/state` | Estado detalhado da máquina de pitch e timers | `200 OK` |
+| `GET` | `/api/pitch/state` | Estado e transições permitidas; inclui `canChairPress` e `chairPressDenialReason` efetivos | `200 OK` |
 | `POST` | `/api/pitch/transition` | Transição canônica de estágio com validação estrita | `200 OK` / `422 Unprocessable` |
 | `POST` | `/api/pitch/reset` | Reset do pitch para Waiting neutralizando cadeiras | `200 OK` |
 | `POST` | `/api/pitch/timer/pause` | Congela o cronômetro oficial da rodada | `200 OK` |
@@ -162,6 +162,8 @@ O frontend é uma SPA reativa desenvolvida em **React 19**, **Vite** e **Tailwin
 | `DELETE` | `/api/judges/{id}` | Exclusão com proteção 409 se alocado na banca ativa | `200 OK` / `409 Conflict` |
 | `GET` | `/api/events/{id}/jury` | Composição da banca (Cadeiras 1 a 5) do evento | `200 OK` |
 | `PUT` | `/api/events/{id}/jury` | Alocação das 5 cadeiras da banca do evento | `200 OK` / `400 Bad Request` |
+
+`isVotingAllowed` indica que a fase `VotingOpen` está operacional; a autorização de acionamento em qualquer fase é exposta separadamente por `canChairPress`. O motivo de bloqueio efetivo, quando houver, é retornado em `chairPressDenialReason`.
 
 ### Eventos em Tempo Real (SignalR Hub `/hubs/arena-poc`)
 

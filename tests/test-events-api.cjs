@@ -125,6 +125,9 @@ async function run() {
     assert(
       legacyOpenEvent.status === 200 &&
       legacyOpenEvent.body?.timers?.lockoutEnabled === false &&
+      legacyOpenEvent.body?.presentationRules?.enableQa === true &&
+      legacyOpenEvent.body?.presentationRules?.enableVotingOpen === true &&
+      legacyOpenEvent.body?.presentationRules?.enableVotingClosed === true &&
       legacyOpenEvent.body?.presentationRules?.allowChairPressDuringPitch === true &&
       legacyOpenEvent.body?.presentationRules?.allowChairPressDuringQa === true &&
       legacyOpenEvent.body?.presentationRules?.allowChairPressDuringVotingOpen === true &&
@@ -137,6 +140,9 @@ async function run() {
     assert(
       legacyLockedEvent.status === 200 &&
       legacyLockedEvent.body?.timers?.lockoutEnabled === true &&
+      legacyLockedEvent.body?.presentationRules?.enableQa === true &&
+      legacyLockedEvent.body?.presentationRules?.enableVotingOpen === true &&
+      legacyLockedEvent.body?.presentationRules?.enableVotingClosed === true &&
       legacyLockedEvent.body?.presentationRules?.allowChairPressDuringPitch === false &&
       legacyLockedEvent.body?.presentationRules?.allowChairPressDuringQa === false &&
       legacyLockedEvent.body?.presentationRules?.allowChairPressDuringVotingOpen === true &&
@@ -173,16 +179,90 @@ async function run() {
     assert(validNewEvent.body?.id?.startsWith('evt-'), 'Novo evento recebe ID gerado com prefixo evt-');
     assert(validNewEvent.body?.status === 0, 'Novo evento inicia em status Draft (0)');
     assert(
-      validNewEvent.body?.presentationRules?.enableQa === true &&
-      validNewEvent.body?.presentationRules?.enableVotingStage === true &&
+      validNewEvent.body?.presentationRules?.enableQa === false &&
+      validNewEvent.body?.presentationRules?.enableVotingStage === false &&
+      validNewEvent.body?.presentationRules?.enableVotingOpen === false &&
+      validNewEvent.body?.presentationRules?.enableVotingClosed === false &&
       validNewEvent.body?.presentationRules?.allowChairPressDuringPitch === true &&
       validNewEvent.body?.presentationRules?.allowChairPressDuringQa === false &&
       validNewEvent.body?.presentationRules?.allowChairPressDuringVotingOpen === false &&
       validNewEvent.body?.presentationRules?.allowChairPressDuringVotingClosed === false &&
-      validNewEvent.body?.presentationRules?.allowChairPressWhilePaused === false,
+      validNewEvent.body?.presentationRules?.allowChairPressWhilePaused === false &&
+      validNewEvent.body?.presentationRules?.allowChairPressAfterTimerExpired === false,
       'Novo evento recebe defaults de apresentação aprovados'
     );
     const createdEventId = validNewEvent.body.id;
+
+    const expectedUpdatedAt = validNewEvent.body.updatedAt;
+    const concurrentUpdates = await Promise.all([
+      request('PUT', `/api/events/${createdEventId}`, {
+        expectedUpdatedAt,
+        description: 'Atualização concorrente A',
+      }),
+      request('PUT', `/api/events/${createdEventId}`, {
+        expectedUpdatedAt,
+        description: 'Atualização concorrente B',
+      }),
+    ]);
+    assert(
+      concurrentUpdates.filter(response => response.status === 200).length === 1 &&
+      concurrentUpdates.filter(response => response.status === 409).length === 1,
+      'Atualizações concorrentes com versão obsoleta retornam exatamente um HTTP 409',
+      `Status retornados: ${concurrentUpdates.map(response => response.status).join(', ')}`
+    );
+
+    const invalidClosedOnly = await request('PUT', `/api/events/${createdEventId}`, {
+      presentationRules: { enableVotingClosed: true }
+    });
+    assert(invalidClosedOnly.status === 400, 'VotingClosed não pode ser habilitado sem VotingOpen');
+
+    const openOnly = await request('PUT', `/api/events/${createdEventId}`, {
+      presentationRules: { enableVotingOpen: true }
+    });
+    assert(
+      openOnly.status === 200 &&
+      openOnly.body?.presentationRules?.enableVotingOpen === true &&
+      openOnly.body?.presentationRules?.enableVotingClosed === false &&
+      openOnly.body?.presentationRules?.enableVotingStage === false,
+      'Disponibilidade de VotingOpen pode ser configurada sem habilitar VotingClosed'
+    );
+
+    const closeAfterOpen = await request('PUT', `/api/events/${createdEventId}`, {
+      presentationRules: { enableVotingClosed: true }
+    });
+    assert(
+      closeAfterOpen.status === 200 &&
+      closeAfterOpen.body?.presentationRules?.enableVotingOpen === true &&
+      closeAfterOpen.body?.presentationRules?.enableVotingClosed === true &&
+      closeAfterOpen.body?.presentationRules?.enableVotingStage === true,
+      'VotingClosed pode ser habilitado independentemente depois de VotingOpen'
+    );
+
+    const legacyCombinedUpdate = await request('PUT', `/api/events/${createdEventId}`, {
+      presentationRules: { enableVotingStage: false }
+    });
+    assert(
+      legacyCombinedUpdate.status === 200 &&
+      legacyCombinedUpdate.body?.presentationRules?.enableVotingOpen === false &&
+      legacyCombinedUpdate.body?.presentationRules?.enableVotingClosed === false &&
+      legacyCombinedUpdate.body?.presentationRules?.enableVotingStage === false,
+      'Campo legado enableVotingStage continua atualizando ambas as fases de votação'
+    );
+
+    const legacyCombinedEnable = await request('PUT', `/api/events/${createdEventId}`, {
+      presentationRules: { enableVotingStage: true }
+    });
+    assert(
+      legacyCombinedEnable.status === 200 &&
+      legacyCombinedEnable.body?.presentationRules?.enableVotingOpen === true &&
+      legacyCombinedEnable.body?.presentationRules?.enableVotingClosed === true &&
+      legacyCombinedEnable.body?.presentationRules?.enableVotingStage === true,
+      'Campo legado enableVotingStage=true habilita ambas as fases de votação'
+    );
+
+    await request('PUT', `/api/events/${createdEventId}`, {
+      presentationRules: { enableVotingStage: false }
+    });
 
     // ── 5. Atualização de Evento (PUT /api/events/{id}) ───────────────────
     console.log('\n[5/8] Testando PUT /api/events/{id} e bloqueio de Active direto...');
@@ -206,7 +286,9 @@ async function run() {
     assert(
       persistedEvent.status === 200 &&
       persistedEvent.body?.presentationRules?.enableQa === false &&
-      persistedEvent.body?.presentationRules?.enableVotingStage === true &&
+      persistedEvent.body?.presentationRules?.enableVotingStage === false &&
+      persistedEvent.body?.presentationRules?.enableVotingOpen === false &&
+      persistedEvent.body?.presentationRules?.enableVotingClosed === false &&
       persistedEvent.body?.presentationRules?.allowChairPressDuringPitch === true &&
       persistedEvent.body?.presentationRules?.allowChairPressDuringQa === false &&
       persistedEvent.body?.presentationRules?.allowChairPressDuringVotingOpen === false &&

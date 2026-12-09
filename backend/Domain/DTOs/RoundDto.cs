@@ -25,7 +25,8 @@ public record RoundDto(
     int ResultCode,
     string ApprovalMode,
     int ApprovalModeCode,
-    string? Notes
+    string? Notes,
+    PresentationRules? PresentationRulesSnapshot = null
 )
 {
     public static RoundDto FromEntity(Round r) => new(
@@ -51,6 +52,7 @@ public record RoundDto(
         (int)r.Result,
         r.ApprovalMode.ToString(),
         (int)r.ApprovalMode,
-        r.Notes
+        r.Notes,
+        r.PresentationRulesSnapshot
     );
 }

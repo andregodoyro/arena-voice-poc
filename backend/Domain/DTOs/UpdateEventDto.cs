@@ -15,6 +15,7 @@ public record UpdateEventBrandingDto
 
 public record UpdateEventDto
 {
+    public DateTimeOffset? ExpectedUpdatedAt { get; init; }
     public string? Title { get; init; }
     public string? Description { get; init; }
     public DateTimeOffset? ScheduledDate { get; init; }

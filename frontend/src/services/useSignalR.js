@@ -16,6 +16,7 @@ export function useSignalR({
   onChairsReset,
   onCurrentProjectChanged,
   onEventBrandingUpdated,
+  onEventConfigurationUpdated,
   onActiveEventChanged,
   onPitchStageChanged,
   onPitchTimerUpdated,
@@ -43,6 +44,7 @@ export function useSignalR({
     onChairsReset,
     onCurrentProjectChanged,
     onEventBrandingUpdated,
+    onEventConfigurationUpdated,
     onActiveEventChanged,
     onPitchStageChanged,
     onPitchTimerUpdated,
@@ -62,6 +64,7 @@ export function useSignalR({
     onChairsReset,
     onCurrentProjectChanged,
     onEventBrandingUpdated,
+    onEventConfigurationUpdated,
     onActiveEventChanged,
     onPitchStageChanged,
     onPitchTimerUpdated,
@@ -135,17 +138,39 @@ export function useSignalR({
       setConnectionError(null);
       setReconnectVersion((version) => version + 1);
 
-      if (callbacksRef.current.onReconnected) {
+      const onReconnectedCallback = callbacksRef.current.onReconnected;
+      let resyncError = null;
+      const maxResyncAttempts = 3;
+
+      for (let attempt = 1; attempt <= maxResyncAttempts; attempt += 1) {
+        if (disposed) return;
+
         try {
-          await callbacksRef.current.onReconnected(connectionId);
+          if (onReconnectedCallback) {
+            await onReconnectedCallback(connectionId);
+          }
+          resyncError = null;
+          break;
         } catch (err) {
-          console.error('[SignalR] Erro ao executar callback pós-reconexão:', err);
+          resyncError = err;
+          console.error(`[SignalR] Falha no resync pós-reconexão (${attempt}/${maxResyncAttempts}):`, err);
+          if (attempt < maxResyncAttempts) {
+            await new Promise((resolve) => setTimeout(resolve, attempt * 1000));
+          }
         }
       }
 
-      if (!disposed) {
-        setConnectionStatus('CONECTADO');
+      if (disposed) return;
+
+      if (resyncError) {
+        const detail = resyncError?.message || String(resyncError);
+        setConnectionStatus('ERRO_RESYNC');
+        setConnectionError(`Falha ao sincronizar o estado após ${maxResyncAttempts} tentativas: ${detail}`);
+        return;
       }
+
+      setConnectionStatus('CONECTADO');
+      setConnectionError(null);
     });
 
     connection.onclose((error) => {
@@ -203,6 +228,13 @@ export function useSignalR({
       console.log('[SignalR Evento] EventBrandingUpdated recebido para o evento:', data?.eventId);
       if (callbacksRef.current.onEventBrandingUpdated) {
         callbacksRef.current.onEventBrandingUpdated(data);
+      }
+    });
+
+    connection.on('EventConfigurationUpdated', (data) => {
+      console.log('[SignalR Evento] EventConfigurationUpdated recebido para o evento:', data?.event?.id);
+      if (callbacksRef.current.onEventConfigurationUpdated) {
+        callbacksRef.current.onEventConfigurationUpdated(data);
       }
     });
 

@@ -871,7 +871,9 @@ app.MapPost("/api/chair-press", async (ChairPressRequest request, HttpContext ht
             accepted = false,
             error = result.ErrorMessage,
             currentStage = pitchState.StageName,
-            isVotingAllowed = false,
+            isVotingAllowed = pitchState.IsVotingAllowed,
+            canChairPress = false,
+            chairPressDenialReason = result.ErrorMessage,
             chairId = id
         });
     }
@@ -907,6 +909,7 @@ app.MapPost("/api/chair-press", async (ChairPressRequest request, HttpContext ht
         chairId = id,
         alreadyTurned = result.AlreadyTurned,
         activeCount = result.ActiveCount,
+        canChairPress = true,
         message = $"Cadeira #{id} virada com sucesso no Voice Studio 3D",
         serverTime = horaFormatada
     });
@@ -939,7 +942,9 @@ app.MapPost("/api/support", async (ChairPressRequest request, HttpContext http, 
             accepted = false,
             error = result.ErrorMessage,
             currentStage = pitchState.StageName,
-            isVotingAllowed = false,
+            isVotingAllowed = pitchState.IsVotingAllowed,
+            canChairPress = false,
+            chairPressDenialReason = result.ErrorMessage,
             seatNumber = id,
             chairId = id
         });
@@ -959,7 +964,8 @@ app.MapPost("/api/support", async (ChairPressRequest request, HttpContext http, 
         seatNumber = id,
         chairId = id,
         alreadyTurned = result.AlreadyTurned,
-        activeCount = result.ActiveCount
+        activeCount = result.ActiveCount,
+        canChairPress = true
     });
 });
 
@@ -990,12 +996,33 @@ app.MapGet("/api/state", (IArenaProjectStore store) =>
 // POST /api/reset — Reseta todas as cadeiras e notifica o Voice Studio
 app.MapPost("/api/reset", async (IArenaProjectStore store, IHubContext<ArenaPocHub> hubContext) =>
 {
-    store.ResetChairs();
+    Round? archivedRound;
+    try
+    {
+        archivedRound = store.ResetChairs();
+    }
+    catch (InvalidOperationException ex)
+    {
+        return Results.Conflict(new { error = ex.Message });
+    }
     Console.WriteLine("[POC] Todas as cadeiras foram resetadas pelo operador.");
+    if (archivedRound != null)
+    {
+        await hubContext.Clients.All.SendAsync("RoundArchived", new
+        {
+            round = RoundDto.FromEntity(archivedRound),
+            timestamp = DateTimeOffset.UtcNow
+        });
+    }
     await BroadcastExperienceTriggerAsync(store, hubContext, "ChairsReset");
     await hubContext.Clients.All.SendAsync("ChairsReset");
 
-    return Results.Ok(new { message = "Todas as cadeiras foram resetadas.", chairs = store.GetChairStates() });
+    return Results.Ok(new
+    {
+        message = "Todas as cadeiras foram resetadas.",
+        chairs = store.GetChairStates(),
+        archivedRound = archivedRound != null ? RoundDto.FromEntity(archivedRound) : null
+    });
 }).RequireAuthorization(EndpointSecurityExtensions.PolicyOperatorOrAdmin);
 
 // GET /api/status — Health check rápido
@@ -1074,6 +1101,23 @@ app.MapPut("/api/events/current", async (UpdateEventDto dto, IArenaProjectStore 
         return Results.NotFound(new { error = "Nenhum evento ativo encontrado." });
     }
 
+    if (dto.ExpectedUpdatedAt.HasValue && dto.ExpectedUpdatedAt.Value != currentEvent.UpdatedAt)
+    {
+        return Results.Conflict(new
+        {
+            error = "O evento foi atualizado por outra operação. Recarregue-o antes de salvar.",
+            currentUpdatedAt = currentEvent.UpdatedAt
+        });
+    }
+
+    var originalTimers = currentEvent.Timers;
+    var originalPresentationRules = currentEvent.PresentationRules;
+    var presentationRules = dto.PresentationRules?.ApplyTo(currentEvent.PresentationRules);
+    if (presentationRules is not null && !presentationRules.HasValidStageAvailability())
+    {
+        return Results.BadRequest(new { error = "VotingClosed só pode estar disponível quando VotingOpen também está disponível." });
+    }
+
     if (!string.IsNullOrWhiteSpace(dto.Title))
     {
         if (dto.Title.Trim().Length < 3 || dto.Title.Trim().Length > 150)
@@ -1133,21 +1177,24 @@ app.MapPut("/api/events/current", async (UpdateEventDto dto, IArenaProjectStore 
         };
     }
 
-    if (dto.PresentationRules != null)
+    if (presentationRules != null)
     {
-        currentEvent.PresentationRules = new PresentationRules
-        {
-            EnableQa = dto.PresentationRules.EnableQa ?? currentEvent.PresentationRules.EnableQa,
-            EnableVotingStage = dto.PresentationRules.EnableVotingStage ?? currentEvent.PresentationRules.EnableVotingStage,
-            AllowChairPressDuringPitch = dto.PresentationRules.AllowChairPressDuringPitch ?? currentEvent.PresentationRules.AllowChairPressDuringPitch,
-            AllowChairPressDuringQa = dto.PresentationRules.AllowChairPressDuringQa ?? currentEvent.PresentationRules.AllowChairPressDuringQa,
-            AllowChairPressDuringVotingOpen = dto.PresentationRules.AllowChairPressDuringVotingOpen ?? currentEvent.PresentationRules.AllowChairPressDuringVotingOpen,
-            AllowChairPressDuringVotingClosed = dto.PresentationRules.AllowChairPressDuringVotingClosed ?? currentEvent.PresentationRules.AllowChairPressDuringVotingClosed,
-            AllowChairPressWhilePaused = dto.PresentationRules.AllowChairPressWhilePaused ?? currentEvent.PresentationRules.AllowChairPressWhilePaused
-        };
+        currentEvent.PresentationRules = presentationRules;
     }
 
-    store.UpdateEvent(currentEvent);
+    var configurationChanged =
+        currentEvent.Timers != originalTimers ||
+        currentEvent.PresentationRules != originalPresentationRules;
+    var updateResult = store.UpdateEvent(currentEvent);
+    if (updateResult.Conflict)
+    {
+        return Results.Conflict(new { error = updateResult.ErrorMessage });
+    }
+    if (!updateResult.Success)
+    {
+        return Results.NotFound(new { error = updateResult.ErrorMessage });
+    }
+    currentEvent = store.GetEventById(currentEvent.Id) ?? currentEvent;
 
     if (brandingChanged)
     {
@@ -1155,6 +1202,15 @@ app.MapPut("/api/events/current", async (UpdateEventDto dto, IArenaProjectStore 
         {
             eventId = currentEvent.Id,
             branding = currentEvent.Branding,
+            timestamp = DateTimeOffset.UtcNow
+        });
+    }
+
+    if (configurationChanged)
+    {
+        await hubContext.Clients.All.SendAsync("EventConfigurationUpdated", new
+        {
+            @event = currentEvent,
             timestamp = DateTimeOffset.UtcNow
         });
     }
@@ -1221,6 +1277,12 @@ app.MapPost("/api/events", (CreateEventDto dto, IArenaProjectStore store) =>
     if (!hexRegex.IsMatch(secondary))
         return Results.BadRequest(new { error = "secondaryColor deve ser uma cor hexadecimal válida (ex: #ffd166)." });
 
+    var presentationRules = dto.PresentationRules?.ApplyTo(new PresentationRules()) ?? new PresentationRules();
+    if (!presentationRules.HasValidStageAvailability())
+    {
+        return Results.BadRequest(new { error = "VotingClosed só pode estar disponível quando VotingOpen também está disponível." });
+    }
+
     var newEvent = new Event
     {
         Title = dto.Title.Trim(),
@@ -1244,18 +1306,7 @@ app.MapPost("/api/events", (CreateEventDto dto, IArenaProjectStore store) =>
             VotingDurationSeconds = dto.Timers?.VotingDurationSeconds ?? 30,
             LockoutEnabled = dto.Timers?.LockoutEnabled ?? true
         },
-        PresentationRules = dto.PresentationRules is null
-            ? new PresentationRules()
-            : new PresentationRules
-            {
-                EnableQa = dto.PresentationRules.EnableQa ?? true,
-                EnableVotingStage = dto.PresentationRules.EnableVotingStage ?? true,
-                AllowChairPressDuringPitch = dto.PresentationRules.AllowChairPressDuringPitch ?? true,
-                AllowChairPressDuringQa = dto.PresentationRules.AllowChairPressDuringQa ?? false,
-                AllowChairPressDuringVotingOpen = dto.PresentationRules.AllowChairPressDuringVotingOpen ?? false,
-                AllowChairPressDuringVotingClosed = dto.PresentationRules.AllowChairPressDuringVotingClosed ?? false,
-                AllowChairPressWhilePaused = dto.PresentationRules.AllowChairPressWhilePaused ?? false
-        }
+        PresentationRules = presentationRules
     };
 
     var created = store.AddEvent(newEvent);
@@ -1269,6 +1320,23 @@ app.MapPut("/api/events/{id}", async (string id, UpdateEventDto dto, IArenaProje
     if (evt == null)
     {
         return Results.NotFound(new { error = "Evento não encontrado.", id });
+    }
+
+    if (dto.ExpectedUpdatedAt.HasValue && dto.ExpectedUpdatedAt.Value != evt.UpdatedAt)
+    {
+        return Results.Conflict(new
+        {
+            error = "O evento foi atualizado por outra operação. Recarregue-o antes de salvar.",
+            currentUpdatedAt = evt.UpdatedAt
+        });
+    }
+
+    var originalTimers = evt.Timers;
+    var originalPresentationRules = evt.PresentationRules;
+    var presentationRules = dto.PresentationRules?.ApplyTo(evt.PresentationRules);
+    if (presentationRules is not null && !presentationRules.HasValidStageAvailability())
+    {
+        return Results.BadRequest(new { error = "VotingClosed só pode estar disponível quando VotingOpen também está disponível." });
     }
 
     if (!string.IsNullOrWhiteSpace(dto.Title))
@@ -1345,21 +1413,24 @@ app.MapPut("/api/events/{id}", async (string id, UpdateEventDto dto, IArenaProje
         };
     }
 
-    if (dto.PresentationRules != null)
+    if (presentationRules != null)
     {
-        evt.PresentationRules = new PresentationRules
-        {
-            EnableQa = dto.PresentationRules.EnableQa ?? evt.PresentationRules.EnableQa,
-            EnableVotingStage = dto.PresentationRules.EnableVotingStage ?? evt.PresentationRules.EnableVotingStage,
-            AllowChairPressDuringPitch = dto.PresentationRules.AllowChairPressDuringPitch ?? evt.PresentationRules.AllowChairPressDuringPitch,
-            AllowChairPressDuringQa = dto.PresentationRules.AllowChairPressDuringQa ?? evt.PresentationRules.AllowChairPressDuringQa,
-            AllowChairPressDuringVotingOpen = dto.PresentationRules.AllowChairPressDuringVotingOpen ?? evt.PresentationRules.AllowChairPressDuringVotingOpen,
-            AllowChairPressDuringVotingClosed = dto.PresentationRules.AllowChairPressDuringVotingClosed ?? evt.PresentationRules.AllowChairPressDuringVotingClosed,
-            AllowChairPressWhilePaused = dto.PresentationRules.AllowChairPressWhilePaused ?? evt.PresentationRules.AllowChairPressWhilePaused
-        };
+        evt.PresentationRules = presentationRules;
     }
 
-    store.UpdateEvent(evt);
+    var configurationChanged =
+        evt.Timers != originalTimers ||
+        evt.PresentationRules != originalPresentationRules;
+    var updateResult = store.UpdateEvent(evt);
+    if (updateResult.Conflict)
+    {
+        return Results.Conflict(new { error = updateResult.ErrorMessage, id });
+    }
+    if (!updateResult.Success)
+    {
+        return Results.NotFound(new { error = updateResult.ErrorMessage, id });
+    }
+    evt = store.GetEventById(id) ?? evt;
 
     var activeContext = store.GetActiveContext();
     if (activeContext.CurrentEventId == id && brandingChanged)
@@ -1368,6 +1439,15 @@ app.MapPut("/api/events/{id}", async (string id, UpdateEventDto dto, IArenaProje
         {
             eventId = evt.Id,
             branding = evt.Branding,
+            timestamp = DateTimeOffset.UtcNow
+        });
+    }
+
+    if (activeContext.CurrentEventId == id && configurationChanged)
+    {
+        await hubContext.Clients.All.SendAsync("EventConfigurationUpdated", new
+        {
+            @event = evt,
             timestamp = DateTimeOffset.UtcNow
         });
     }
@@ -1382,7 +1462,11 @@ app.MapPost("/api/events/{id}/activate", async (string id, IArenaProjectStore st
     if (result.Success) { await BroadcastExperienceTriggerAsync(store, hubContext, "EventActivated", result.ActivatedEvent?.Id); }
     if (!result.Success)
     {
-        return Results.NotFound(new { error = result.ErrorMessage, id });
+        if (store.GetEventById(id) == null)
+        {
+            return Results.NotFound(new { error = result.ErrorMessage, id });
+        }
+        return Results.Conflict(new { error = result.ErrorMessage, id });
     }
 
     await hubContext.Clients.All.SendAsync("ActiveEventChanged", new
@@ -1391,23 +1475,65 @@ app.MapPost("/api/events/{id}/activate", async (string id, IArenaProjectStore st
         previousEventId = result.PreviousEvent?.Id,
         timestamp = DateTimeOffset.UtcNow
     });
+    await hubContext.Clients.All.SendAsync("ChairsReset");
+    if (result.ArchivedRound != null)
+    {
+        await hubContext.Clients.All.SendAsync("RoundArchived", new
+        {
+            round = RoundDto.FromEntity(result.ArchivedRound),
+            timestamp = DateTimeOffset.UtcNow
+        });
+    }
 
     return Results.Ok(new
     {
         success = true,
         activatedEvent = result.ActivatedEvent,
-        previousEvent = result.PreviousEvent
+        previousEvent = result.PreviousEvent,
+        archivedRound = result.ArchivedRound != null ? RoundDto.FromEntity(result.ArchivedRound) : null
     });
 }).RequireAuthorization(EndpointSecurityExtensions.PolicyOperatorOrAdmin);
 
 // POST /api/events/{id}/finish — Encerra formalmente o evento
 app.MapPost("/api/events/{id}/finish", async (string id, IArenaProjectStore store, IHubContext<ArenaPocHub> hubContext) =>
 {
-    var finished = store.FinishEvent(id);
-    if (finished != null) { await BroadcastExperienceTriggerAsync(store, hubContext, "EventFinished", finished.Id); }
-    return finished != null
-        ? Results.Ok(new { success = true, finishedEvent = finished })
-        : Results.NotFound(new { error = "Evento não encontrado.", id });
+    var wasActiveEvent = store.GetActiveContext().CurrentEventId == id;
+    var result = store.FinishEvent(id);
+    if (!result.Success)
+    {
+        if (result.NotFound)
+        {
+            return Results.NotFound(new { error = result.ErrorMessage ?? "Evento não encontrado.", id });
+        }
+        return Results.Conflict(new { error = result.ErrorMessage ?? "O evento não pôde ser finalizado.", id });
+    }
+
+    await BroadcastExperienceTriggerAsync(store, hubContext, "EventFinished", result.FinishedEvent?.Id);
+    if (wasActiveEvent)
+    {
+        await hubContext.Clients.All.SendAsync("CurrentProjectChanged", new
+        {
+            project = (Project?)null,
+            previousProject = (Project?)null,
+            timestamp = DateTimeOffset.UtcNow
+        });
+        await hubContext.Clients.All.SendAsync("ChairsReset");
+    }
+    if (result.ArchivedRound != null)
+    {
+        await hubContext.Clients.All.SendAsync("RoundArchived", new
+        {
+            round = RoundDto.FromEntity(result.ArchivedRound),
+            timestamp = DateTimeOffset.UtcNow
+        });
+    }
+
+    return Results.Ok(new
+    {
+        success = true,
+        finishedEvent = result.FinishedEvent,
+        archivedRound = result.ArchivedRound != null ? RoundDto.FromEntity(result.ArchivedRound) : null
+    });
 }).RequireAuthorization(EndpointSecurityExtensions.PolicyOperatorOrAdmin);
 
 // POST /api/events/{id}/archive — Arquiva evento inativo
@@ -1832,7 +1958,11 @@ app.MapPost("/api/projects/{id}/select", async (string id, IArenaProjectStore st
         {
             return Results.BadRequest(new { error = result.ErrorMessage, id });
         }
-        return Results.NotFound(new { error = result.ErrorMessage ?? "Projeto não encontrado.", id });
+        if (store.GetProjectById(id) == null)
+        {
+            return Results.NotFound(new { error = result.ErrorMessage ?? "Projeto não encontrado.", id });
+        }
+        return Results.Conflict(new { error = result.ErrorMessage ?? "O projeto não pôde ser selecionado.", id });
     }
 
     if (result.PreviousProject != null || result.CurrentProject != null)
@@ -1873,6 +2003,8 @@ app.MapPost("/api/projects/{id}/select", async (string id, IArenaProjectStore st
         isPaused = activePitch.IsPaused,
         isExpired = activePitch.IsExpired,
         isVotingAllowed = activePitch.IsVotingAllowed,
+        canChairPress = activePitch.CanChairPress,
+        chairPressDenialReason = activePitch.ChairPressDenialReason,
         timestamp = DateTimeOffset.UtcNow
     });
 
@@ -1926,7 +2058,7 @@ app.MapPost("/api/pitch/transition", async (PitchTransitionDto dto, IArenaProjec
     var result = store.TransitionPitch(targetStage);
     if (!result.Success)
     {
-        if (result.NoActiveProject)
+        if (result.NoActiveProject || result.NoActiveEvent)
         {
             return Results.BadRequest(new { error = result.ErrorMessage });
         }
@@ -1958,11 +2090,13 @@ app.MapPost("/api/pitch/transition", async (PitchTransitionDto dto, IArenaProjec
         isPaused = state.IsPaused,
         isExpired = state.IsExpired,
         isVotingAllowed = state.IsVotingAllowed,
+        canChairPress = state.CanChairPress,
+        chairPressDenialReason = state.ChairPressDenialReason,
         timestamp = DateTimeOffset.UtcNow
     });
 
     await BroadcastExperienceTriggerAsync(store, hubContext, result.CurrentStage.ToString(), state.ProjectId);
-    // Se a rodada foi arquivada ao atingir Finished, emite evento SignalR RoundArchived
+    // Notifica o arquivamento causado por Finished ou pelo retorno a Waiting.
     if (result.ArchivedRound != null)
     {
         await hubContext.Clients.All.SendAsync("RoundArchived", new
@@ -1984,6 +2118,8 @@ app.MapPost("/api/pitch/transition", async (PitchTransitionDto dto, IArenaProjec
         isPaused = state.IsPaused,
         isExpired = state.IsExpired,
         isVotingAllowed = state.IsVotingAllowed,
+        canChairPress = state.CanChairPress,
+        chairPressDenialReason = state.ChairPressDenialReason,
         allowedTransitions = state.AllowedTransitions,
         archivedRound = result.ArchivedRound != null ? RoundDto.FromEntity(result.ArchivedRound) : null
     });
@@ -1993,6 +2129,19 @@ app.MapPost("/api/pitch/transition", async (PitchTransitionDto dto, IArenaProjec
 app.MapPost("/api/pitch/reset", async (IArenaProjectStore store, IHubContext<ArenaPocHub> hubContext) =>
 {
     var resetResult = store.ResetPitch();
+    if (!resetResult.Success)
+    {
+        return Results.Conflict(new { error = resetResult.ErrorMessage });
+    }
+
+    if (resetResult.ArchivedRound != null)
+    {
+        await hubContext.Clients.All.SendAsync("RoundArchived", new
+        {
+            round = RoundDto.FromEntity(resetResult.ArchivedRound),
+            timestamp = DateTimeOffset.UtcNow
+        });
+    }
     await BroadcastExperienceTriggerAsync(store, hubContext, "PitchReset", resetResult.ProjectId);
 
     await hubContext.Clients.All.SendAsync("ChairsReset");
@@ -2025,7 +2174,8 @@ app.MapPost("/api/pitch/reset", async (IArenaProjectStore store, IHubContext<Are
         isExpired = false,
         isVotingAllowed = false,
         projectId = resetResult.ProjectId,
-        chairs = store.GetChairStates()
+        chairs = store.GetChairStates(),
+        archivedRound = resetResult.ArchivedRound != null ? RoundDto.FromEntity(resetResult.ArchivedRound) : null
     });
 }).RequireAuthorization(EndpointSecurityExtensions.PolicyOperatorOrAdmin);
 
@@ -2190,6 +2340,7 @@ app.MapPost("/api/rounds/archive", async (IArenaProjectStore store, IHubContext<
         round = dto,
         timestamp = DateTimeOffset.UtcNow
     });
+    await hubContext.Clients.All.SendAsync("ChairsReset");
 
     return Results.Ok(dto);
 }).RequireAuthorization(EndpointSecurityExtensions.PolicyOperatorOrAdmin);

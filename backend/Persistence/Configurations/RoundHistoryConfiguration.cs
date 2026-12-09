@@ -51,6 +51,12 @@ public class RoundHistoryConfiguration : IEntityTypeConfiguration<Round>
             tc.ToJson("timer_config_snapshot");
         });
 
+        builder.OwnsOne(r => r.PresentationRulesSnapshot, rules =>
+        {
+            rules.ToJson("presentation_rules_snapshot");
+        });
+        builder.Navigation(r => r.PresentationRulesSnapshot).IsRequired(false);
+
         builder.Property(r => r.Notes).HasColumnName("notes").HasColumnType("text");
 
         // Propriedades reservadas para extensões futuras das Fases 6 e 8 (não mapeadas no schema 4A)

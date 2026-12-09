@@ -19,6 +19,7 @@ public record Round
     public int TurnedChairCount { get; init; }
     public int TotalChairs { get; init; } = 5;
     public TimerConfig TimerConfig { get; init; } = new();
+    public PresentationRules? PresentationRulesSnapshot { get; init; }
     public double TotalPausedSeconds { get; init; }
     public DateTimeOffset ArchivedAt { get; init; } = DateTimeOffset.UtcNow;
     public RoundResult Result { get; init; } = RoundResult.Inconclusive;

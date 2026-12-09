@@ -115,8 +115,11 @@ async function runTests() {
     assert(
       getEventRes.data.presentationRules?.enableQa === false &&
       getEventRes.data.presentationRules?.enableVotingStage === false &&
+      getEventRes.data.presentationRules?.enableVotingOpen === false &&
+      getEventRes.data.presentationRules?.enableVotingClosed === false &&
       getEventRes.data.presentationRules?.allowChairPressDuringPitch === true &&
-      getEventRes.data.presentationRules?.allowChairPressDuringVotingOpen === true,
+      getEventRes.data.presentationRules?.allowChairPressDuringVotingOpen === true &&
+      getEventRes.data.presentationRules?.allowChairPressAfterTimerExpired === false,
       `PresentationRules Owned Type persiste e é recuperado do PostgreSQL`
     );
 
@@ -152,8 +155,11 @@ async function runTests() {
     assert(
       getUpdatedEventRes.data.presentationRules?.enableQa === false &&
       getUpdatedEventRes.data.presentationRules?.enableVotingStage === false &&
+      getUpdatedEventRes.data.presentationRules?.enableVotingOpen === false &&
+      getUpdatedEventRes.data.presentationRules?.enableVotingClosed === false &&
       getUpdatedEventRes.data.presentationRules?.allowChairPressDuringVotingOpen === true &&
-      getUpdatedEventRes.data.presentationRules?.allowChairPressDuringVotingClosed === true,
+      getUpdatedEventRes.data.presentationRules?.allowChairPressDuringVotingClosed === true &&
+      getUpdatedEventRes.data.presentationRules?.allowChairPressAfterTimerExpired === false,
       `Update parcial de PresentationRules preserva os demais campos no PostgreSQL`
     );
 

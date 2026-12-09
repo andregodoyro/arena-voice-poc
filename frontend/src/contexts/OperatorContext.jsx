@@ -125,7 +125,7 @@ export function OperatorProvider({ children }) {
   }, [addRealtimeActivity]);
 
   // ── Busca de Snapshot Autoritativo e Reidratação de Auditoria (ADR-002 / 4C.5) ─
-  const fetchOperationalData = useCallback(async (showLoading = false) => {
+  const fetchOperationalData = useCallback(async (showLoading = false, throwOnError = false) => {
     if (showLoading) setLoading(true);
     try {
       const [stateData, projectsData, eventData, allEvents] = await Promise.all([
@@ -237,8 +237,9 @@ export function OperatorProvider({ children }) {
 
       setError(null);
     } catch (err) {
-      console.error('[OperatorContext] Falha ao carregar snapshot inicial:', err);
+      console.error('[OperatorContext] Falha ao carregar snapshot operacional:', err);
       setError(err);
+      if (throwOnError) throw err;
     } finally {
       if (showLoading) setLoading(false);
     }
@@ -312,6 +313,14 @@ export function OperatorProvider({ children }) {
     });
 
     // 2. Re-hidratação autoritativa silenciosa em background (ADR-002)
+    fetchOperationalData(false);
+  }, [fetchOperationalData]);
+
+  const handleEventConfigurationUpdated = useCallback((payload) => {
+    const updatedEvent = payload?.event;
+    if (!updatedEvent?.id) return;
+
+    setCurrentEvent((prev) => prev?.id === updatedEvent.id ? updatedEvent : prev);
     fetchOperationalData(false);
   }, [fetchOperationalData]);
 
@@ -511,10 +520,8 @@ export function OperatorProvider({ children }) {
     console.log('[OperatorContext] Reconexão detectada. Executando resync autoritativo completo...');
     setIsResyncing(true);
     try {
-      await fetchOperationalData(false);
+      await fetchOperationalData(false, true);
       experienceEventBus.emit(EXPERIENCE_EVENTS.AUDIO_CONFIG_UPDATED, { reason: 'reconnect' }, { source: 'RECONNECT' });
-    } catch (err) {
-      console.error('[OperatorContext] Falha no resync pós-reconexão:', err);
     } finally {
       setIsResyncing(false);
     }
@@ -533,6 +540,7 @@ export function OperatorProvider({ children }) {
     onChairsReset: resetAllChairs,
     onCurrentProjectChanged: handleCurrentProjectChanged,
     onEventBrandingUpdated: handleEventBrandingUpdated,
+    onEventConfigurationUpdated: handleEventConfigurationUpdated,
     onActiveEventChanged: handleActiveEventChanged,
     onPitchStageChanged: handlePitchStageChanged,
     onPitchTimerUpdated: handlePitchTimerUpdated,

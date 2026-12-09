@@ -5,9 +5,17 @@ namespace ArenaVoicePocBackend.Services;
 
 public static class PresentationPolicy
 {
-    public static bool IsValidTransition(PitchStage from, PitchStage to, PresentationRules? rules)
+    public static bool IsPresentationInProgress(PitchStage stage) =>
+        stage is PitchStage.PitchRunning or PitchStage.QA or PitchStage.VotingOpen or PitchStage.VotingClosed;
+
+    public static bool IsValidTransition(
+        PitchStage from,
+        PitchStage to,
+        PresentationRules? rules,
+        bool eventIsActive,
+        bool projectIsActive)
     {
-        if (rules is null || from == PitchStage.Finished)
+        if (!eventIsActive || !projectIsActive || rules is null || !rules.HasValidStageAvailability() || from == PitchStage.Finished)
         {
             return false;
         }
@@ -16,22 +24,26 @@ public static class PresentationPolicy
         {
             (PitchStage.Waiting, PitchStage.PitchRunning) => true,
             (PitchStage.PitchRunning, PitchStage.QA) => rules.EnableQa,
-            (PitchStage.PitchRunning, PitchStage.VotingOpen) => rules.EnableVotingStage,
-            (PitchStage.PitchRunning, PitchStage.Finished) => true,
+            (PitchStage.PitchRunning, PitchStage.VotingOpen) => rules.EnableVotingOpen,
+            (PitchStage.PitchRunning, PitchStage.Finished) => !rules.EnableVotingClosed,
             (PitchStage.PitchRunning, PitchStage.Waiting) => true,
-            (PitchStage.QA, PitchStage.VotingOpen) => rules.EnableVotingStage,
+            (PitchStage.QA, PitchStage.VotingOpen) => rules.EnableVotingOpen,
             (PitchStage.QA, PitchStage.PitchRunning) => true,
-            (PitchStage.QA, PitchStage.Finished) => true,
-            (PitchStage.VotingOpen, PitchStage.VotingClosed) => rules.EnableVotingStage,
+            (PitchStage.QA, PitchStage.Finished) => !rules.EnableVotingClosed,
+            (PitchStage.VotingOpen, PitchStage.VotingClosed) => rules.EnableVotingClosed,
             (PitchStage.VotingOpen, PitchStage.QA) => rules.EnableQa,
-            (PitchStage.VotingOpen, PitchStage.Finished) => !rules.EnableVotingStage,
+            (PitchStage.VotingOpen, PitchStage.Finished) => !rules.EnableVotingClosed,
             (PitchStage.VotingClosed, PitchStage.Finished) => true,
-            (PitchStage.VotingClosed, PitchStage.VotingOpen) => rules.EnableVotingStage,
+            (PitchStage.VotingClosed, PitchStage.VotingOpen) => rules.EnableVotingOpen,
             _ => false
         };
     }
 
-    public static IReadOnlyList<string> GetAllowedTransitions(PitchStage current, PresentationRules? rules)
+    public static IReadOnlyList<string> GetAllowedTransitions(
+        PitchStage current,
+        PresentationRules? rules,
+        bool eventIsActive,
+        bool projectIsActive)
     {
         var candidates = current switch
         {
@@ -64,7 +76,7 @@ public static class PresentationPolicy
         };
 
         return candidates
-            .Where(target => IsValidTransition(current, target, rules))
+            .Where(target => IsValidTransition(current, target, rules, eventIsActive, projectIsActive))
             .Select(target => target.ToString())
             .ToArray();
     }
@@ -77,6 +89,11 @@ public static class PresentationPolicy
         bool isPaused,
         bool isTimerExpired)
     {
+        if (stage is PitchStage.Waiting or PitchStage.Finished)
+        {
+            return $"Acionamento bloqueado no estágio '{stage}'.";
+        }
+
         if (!eventIsActive)
         {
             return "Acionamento bloqueado: não há evento ativo.";
@@ -87,12 +104,7 @@ public static class PresentationPolicy
             return "Acionamento bloqueado: não há projeto ativo.";
         }
 
-        if (stage is PitchStage.Waiting or PitchStage.Finished)
-        {
-            return $"Acionamento bloqueado no estágio '{stage}'.";
-        }
-
-        if (isTimerExpired)
+        if (isTimerExpired && !(rules?.AllowChairPressAfterTimerExpired ?? false))
         {
             return "Acionamento bloqueado: o cronômetro expirou.";
         }

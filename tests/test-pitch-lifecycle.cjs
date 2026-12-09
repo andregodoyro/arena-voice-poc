@@ -102,6 +102,7 @@ async function run() {
   let dynamicEventId = null;
   let dynamicProjectId1 = null;
   let dynamicProjectId2 = null;
+  let dynamicProjectId3 = null;
 
   try {
     // =========================================================================
@@ -129,6 +130,9 @@ async function run() {
         tagline: 'Lifecycle Validation Arena',
       },
       presentationRules: {
+        enableQa: true,
+        enableVotingOpen: true,
+        enableVotingClosed: true,
         allowChairPressDuringVotingOpen: true,
       },
     };
@@ -183,6 +187,8 @@ async function run() {
     assert(pitchStateRes.body?.projectId === dynamicProjectId1, 'projectId aponta para Projeto 1');
     assert(Array.isArray(pitchStateRes.body?.allowedTransitions), 'allowedTransitions é uma lista');
     assert(pitchStateRes.body?.allowedTransitions?.includes('PitchRunning'), 'allowedTransitions contém PitchRunning');
+    assert(pitchStateRes.body?.canChairPress === false, 'Acionamento bloqueado em Waiting');
+    assert(pitchStateRes.body?.chairPressDenialReason?.includes('Waiting'), 'Motivo do bloqueio identifica Waiting');
 
     // Valida snapshot GET /api/state enriquecido
     const stateRes = await request('GET', '/api/state');
@@ -202,6 +208,14 @@ async function run() {
     assert(t1.body?.currentStage === 'PitchRunning', 'currentStage atualizado para PitchRunning');
     assert(t1.body?.stageCode === 1, 'stageCode atualizado para 1');
     assert(t1.body?.allowedTransitions?.includes('QA'), 'allowedTransitions de PitchRunning contém QA');
+    assert(t1.body?.canChairPress === true, 'Acionamento permitido durante PitchRunning');
+    assert(!t1.body?.allowedTransitions?.includes('Finished'), 'Finished exige passar por VotingClosed quando essa fase está disponível');
+    const rulesEditDuringPitch = await request('PUT', `/api/events/${dynamicEventId}`, {
+      presentationRules: { allowChairPressDuringPitch: false },
+    });
+    assert(rulesEditDuringPitch.status === 409, 'Edição de regras durante apresentação ativa retorna HTTP 409');
+    const finishBeforeClosed = await request('POST', '/api/pitch/transition', { targetStage: 'Finished' });
+    assert(finishBeforeClosed.status === 422, 'Encerramento direto rejeitado enquanto VotingClosed está habilitado');
 
     // 3.2 PitchRunning -> QA (testando tolerância a "Q&A")
     console.log('  3.2 Transição: PitchRunning -> Q&A');
@@ -210,6 +224,11 @@ async function run() {
     assert(t2.body?.currentStage === 'QA', 'currentStage é QA');
     assert(t2.body?.stageCode === 2, 'stageCode é 2');
     assert(t2.body?.allowedTransitions?.includes('VotingOpen'), 'allowedTransitions de QA contém VotingOpen');
+    assert(t2.body?.canChairPress === false, 'Acionamento bloqueado durante Q&A por padrão');
+    assert(t2.body?.chairPressDenialReason?.includes('QA'), 'Motivo do bloqueio identifica Q&A');
+    assert(!t2.body?.allowedTransitions?.includes('Finished'), 'Finished exige passar por VotingClosed também quando a etapa atual é Q&A');
+    const finishFromQaBeforeClosed = await request('POST', '/api/pitch/transition', { targetStage: 'Finished' });
+    assert(finishFromQaBeforeClosed.status === 422, 'Q&A não pode ir direto a Finished quando VotingClosed está habilitado');
 
     // 3.3 QA -> VotingOpen
     console.log('  3.3 Transição: QA -> VotingOpen');
@@ -218,6 +237,9 @@ async function run() {
     assert(t3.body?.currentStage === 'VotingOpen', 'currentStage atualizado para VotingOpen');
     assert(t3.body?.stageCode === 3, 'stageCode é 3');
     assert(t3.body?.allowedTransitions?.includes('VotingClosed'), 'allowedTransitions de VotingOpen contém VotingClosed');
+    assert(t3.body?.canChairPress === true, 'Acionamento permitido durante VotingOpen quando configurado');
+    const finishBeforeVotingClosed = await request('POST', '/api/pitch/transition', { targetStage: 'Finished' });
+    assert(finishBeforeVotingClosed.status === 422, 'VotingOpen não pode ir direto a Finished quando VotingClosed está habilitado');
 
     // 3.4 VotingOpen -> VotingClosed
     console.log('  3.4 Transição: VotingOpen -> VotingClosed');
@@ -298,6 +320,8 @@ async function run() {
     const revertWaiting = await request('POST', '/api/pitch/transition', { targetStage: 'Waiting' });
     assert(revertWaiting.status === 200, 'PitchRunning -> Waiting permitido (HTTP 200)');
     assert(revertWaiting.body?.currentStage === 'Waiting', 'Retornou com sucesso para Waiting');
+    assert(revertWaiting.body?.archivedRound?.result === 'Inconclusive', 'Interrupção em PitchRunning é arquivada como Inconclusive');
+    assert(revertWaiting.body?.archivedRound?.lastStageReached === 'PitchRunning', 'Rodada interrompida registra PitchRunning como última fase');
 
     // 8.2 Waiting -> PitchRunning -> QA -> PitchRunning (voltar apresentação durante QA)
     await request('POST', '/api/pitch/transition', { targetStage: 'PitchRunning' });
@@ -401,7 +425,7 @@ async function run() {
     // =========================================================================
     console.log('\n[11] Fases opcionais e encerramento direto');
     const votingOnlyRules = await request('PUT', `/api/events/${dynamicEventId}`, {
-      presentationRules: { enableQa: false, enableVotingStage: true },
+      presentationRules: { enableQa: false, enableVotingOpen: true, enableVotingClosed: true },
     });
     assert(votingOnlyRules.status === 200, 'Configuração de Voting sem Q&A persistida');
 
@@ -416,8 +440,36 @@ async function run() {
     await request('POST', '/api/pitch/transition', { targetStage: 'VotingClosed' });
     await request('POST', '/api/pitch/reset');
 
+    const openOnlyRules = await request('PUT', `/api/events/${dynamicEventId}`, {
+      presentationRules: { enableQa: false, enableVotingOpen: true, enableVotingClosed: false },
+    });
+    assert(openOnlyRules.status === 200, 'VotingOpen pode ser habilitado sem VotingClosed');
+    await request('POST', '/api/pitch/transition', { targetStage: 'PitchRunning' });
+    await request('POST', '/api/pitch/transition', { targetStage: 'VotingOpen' });
+    const openOnlyState = await request('GET', '/api/pitch/state');
+    assert(!openOnlyState.body?.allowedTransitions?.includes('VotingClosed'), 'VotingClosed não aparece quando indisponível');
+    assert(openOnlyState.body?.allowedTransitions?.includes('Finished'), 'VotingOpen pode ir a Finished sem VotingClosed');
+    const skipClosed = await request('POST', '/api/pitch/transition', { targetStage: 'VotingClosed' });
+    assert(skipClosed.status === 422, 'Transição para VotingClosed rejeitada quando indisponível');
+    const finishWithoutClosed = await request('POST', '/api/pitch/transition', { targetStage: 'Finished' });
+    assert(finishWithoutClosed.status === 200, 'VotingOpen pode encerrar diretamente quando VotingClosed está indisponível');
+
+    const proj3Payload = {
+      title: `Startup Gama ${timestamp}`,
+      pitchLeader: 'Beatriz Costa',
+      track: 'ClimateTech',
+      description: 'Soluções para eficiência energética.',
+      orderIndex: 3,
+    };
+    const createProj3Res = await request('POST', '/api/projects', proj3Payload);
+    assert(createProj3Res.status === 201, 'Projeto 3 dinâmico criado para a próxima rodada');
+    dynamicProjectId3 = createProj3Res.body?.id;
+    assert(Boolean(dynamicProjectId3), `Projeto 3 criado com ID: ${dynamicProjectId3}`);
+    const selectProj3Res = await request('POST', `/api/projects/${dynamicProjectId3}/select`);
+    assert(selectProj3Res.status === 200, 'Seleção do Projeto 3 abre nova rodada');
+
     const noOptionalStagesRules = await request('PUT', `/api/events/${dynamicEventId}`, {
-      presentationRules: { enableQa: false, enableVotingStage: false },
+      presentationRules: { enableQa: false, enableVotingOpen: false, enableVotingClosed: false },
     });
     assert(noOptionalStagesRules.status === 200, 'Configuração sem Q&A e Voting persistida');
     await request('POST', '/api/pitch/transition', { targetStage: 'PitchRunning' });
@@ -451,6 +503,9 @@ async function run() {
       }
       if (dynamicProjectId2) {
         await request('DELETE', `/api/projects/${dynamicProjectId2}`);
+      }
+      if (dynamicProjectId3) {
+        await request('DELETE', `/api/projects/${dynamicProjectId3}`);
       }
       console.log('    Limpeza de dados dinâmicos de teste concluída com sucesso.');
     } catch (cleanupErr) {
