@@ -73,27 +73,27 @@ export function PitchLifecycleControl() {
       return;
     }
 
+    const serverRemaining = typeof pitchState?.remainingSeconds === 'number'
+      ? pitchState.remainingSeconds
+      : durationSeconds;
+    const anchorRemaining = Math.max(0, serverRemaining);
+    const anchorTime = Date.now();
+
     const tick = () => {
       if (isPaused) {
-        setDisplayRemaining(Math.max(0, Math.round(pitchState?.remainingSeconds || 0)));
-        return;
-      }
-      if (!pitchState?.stageStartedAt) {
-        setDisplayRemaining(durationSeconds);
+        setDisplayRemaining(Math.max(0, Math.round(anchorRemaining)));
         return;
       }
 
-      const startedMs = new Date(pitchState.stageStartedAt).getTime();
-      const nowMs = Date.now();
-      const elapsedSec = Math.max(0, (nowMs - startedMs) / 1000);
-      const rem = Math.max(0, durationSeconds - elapsedSec);
+      const elapsedSec = (Date.now() - anchorTime) / 1000;
+      const rem = Math.max(0, anchorRemaining - elapsedSec);
       setDisplayRemaining(Math.round(rem));
     };
 
     tick();
     const interval = setInterval(tick, 250);
     return () => clearInterval(interval);
-  }, [pitchState?.stageStartedAt, durationSeconds, isPaused, pitchState?.remainingSeconds, isTimedStage]);
+  }, [durationSeconds, isPaused, pitchState?.remainingSeconds, isTimedStage]);
 
   const handleTransition = async (targetStage) => {
     if (isTransitioning) return;
