@@ -20,6 +20,40 @@ import { ColorPreviewCard } from './ColorPreviewCard';
 import { EVENT_STATUS } from '../../utils/eventStatus';
 import { eventsApi } from '../../api/eventsApi';
 
+const DEFAULT_PRESENTATION_RULES = {
+  enableQa: false,
+  enableVotingOpen: false,
+  enableVotingClosed: false,
+  allowChairPressDuringPitch: true,
+  allowChairPressDuringQa: false,
+  allowChairPressDuringVotingOpen: false,
+  allowChairPressDuringVotingClosed: false,
+  allowChairPressWhilePaused: false,
+  allowChairPressAfterTimerExpired: false,
+};
+
+function getPresentationRules(rules = {}) {
+  rules = rules || {};
+  const legacyVotingEnabled = rules.enableVotingStage ?? false;
+  return {
+    enableQa: rules.enableQa ?? DEFAULT_PRESENTATION_RULES.enableQa,
+    enableVotingOpen: rules.enableVotingOpen ?? legacyVotingEnabled,
+    enableVotingClosed: rules.enableVotingClosed ?? legacyVotingEnabled,
+    allowChairPressDuringPitch:
+      rules.allowChairPressDuringPitch ?? DEFAULT_PRESENTATION_RULES.allowChairPressDuringPitch,
+    allowChairPressDuringQa:
+      rules.allowChairPressDuringQa ?? DEFAULT_PRESENTATION_RULES.allowChairPressDuringQa,
+    allowChairPressDuringVotingOpen:
+      rules.allowChairPressDuringVotingOpen ?? DEFAULT_PRESENTATION_RULES.allowChairPressDuringVotingOpen,
+    allowChairPressDuringVotingClosed:
+      rules.allowChairPressDuringVotingClosed ?? DEFAULT_PRESENTATION_RULES.allowChairPressDuringVotingClosed,
+    allowChairPressWhilePaused:
+      rules.allowChairPressWhilePaused ?? DEFAULT_PRESENTATION_RULES.allowChairPressWhilePaused,
+    allowChairPressAfterTimerExpired:
+      rules.allowChairPressAfterTimerExpired ?? DEFAULT_PRESENTATION_RULES.allowChairPressAfterTimerExpired,
+  };
+}
+
 /**
  * EventModal — Modal completo de criação e edição de eventos (Milestone 3A / 5C.X).
  *
@@ -54,6 +88,7 @@ export function EventModal({
   const [qaDuration, setQaDuration] = useState(120);
   const [votingDuration, setVotingDuration] = useState(30);
   const [lockoutEnabled, setLockoutEnabled] = useState(true);
+  const [presentationRules, setPresentationRules] = useState(DEFAULT_PRESENTATION_RULES);
   const [errorMsg, setErrorMsg] = useState(null);
 
   useEffect(() => {
@@ -86,6 +121,7 @@ export function EventModal({
       setQaDuration(initialEvent.timers?.qaDurationSeconds ?? 120);
       setVotingDuration(initialEvent.timers?.votingDurationSeconds ?? 30);
       setLockoutEnabled(initialEvent.timers?.lockoutEnabled ?? true);
+      setPresentationRules(getPresentationRules(initialEvent.presentationRules));
     } else {
       setTitle('');
       setDescription('');
@@ -102,6 +138,7 @@ export function EventModal({
       setQaDuration(120);
       setVotingDuration(30);
       setLockoutEnabled(true);
+      setPresentationRules({ ...DEFAULT_PRESENTATION_RULES });
     }
     setErrorMsg(null);
   }, [initialEvent, isOpen]);
@@ -159,9 +196,23 @@ export function EventModal({
         votingDurationSeconds: Number(votingDuration) || 30,
         lockoutEnabled: Boolean(lockoutEnabled),
       },
+      presentationRules: {
+        ...presentationRules,
+        enableVotingStage: presentationRules.enableVotingOpen && presentationRules.enableVotingClosed,
+      },
     };
 
     onSubmit(payload);
+  };
+
+  const updatePresentationRule = (rule, value) => {
+    setPresentationRules((current) => {
+      const next = { ...current, [rule]: value };
+      if (rule === 'enableVotingOpen' && !value) {
+        next.enableVotingClosed = false;
+      }
+      return next;
+    });
   };
 
   return (
@@ -537,6 +588,78 @@ export function EventModal({
                     onChange={(e) => setLockoutEnabled(e.target.checked)}
                     className="w-4 h-4 rounded text-amber-500 bg-gray-800 border-gray-600 focus:ring-amber-500"
                   />
+                </div>
+              </div>
+
+              <div className="p-3.5 rounded-xl bg-black/30 border border-white/5 space-y-4">
+                <div>
+                  <h4 className="text-xs font-bold text-gray-200 uppercase tracking-wider">
+                    Regras da apresentação
+                  </h4>
+                  <p className="text-[10px] text-gray-400 mt-1">
+                    Pitch é obrigatório. Voting Closed só pode ser habilitado com Voting Open.
+                  </p>
+                </div>
+
+                <div className="space-y-2">
+                  {[
+                    ['enableQa', 'Disponibilizar Q&A'],
+                    ['enableVotingOpen', 'Disponibilizar Voting Open'],
+                    ['enableVotingClosed', 'Disponibilizar Voting Closed'],
+                  ].map(([rule, label]) => (
+                    <label key={rule} className="flex items-center justify-between gap-3 text-xs text-gray-200">
+                      <span>{label}</span>
+                      <input
+                        type="checkbox"
+                        checked={presentationRules[rule]}
+                        disabled={rule === 'enableVotingClosed' && !presentationRules.enableVotingOpen}
+                        onChange={(e) => updatePresentationRule(rule, e.target.checked)}
+                        className="w-4 h-4 rounded text-amber-500 bg-gray-800 border-gray-600 focus:ring-amber-500 disabled:opacity-40"
+                      />
+                    </label>
+                  ))}
+                </div>
+
+                <div className="pt-3 border-t border-white/5 space-y-2">
+                  <p className="text-[10px] font-bold text-gray-300 uppercase tracking-wider">
+                    Permissão geral das cadeiras por fase
+                  </p>
+                  {[
+                    ['allowChairPressDuringPitch', 'Pitch'],
+                    ['allowChairPressDuringQa', 'Q&A'],
+                    ['allowChairPressDuringVotingOpen', 'Voting Open'],
+                    ['allowChairPressDuringVotingClosed', 'Voting Closed'],
+                  ].map(([rule, label]) => (
+                    <label key={rule} className="flex items-center justify-between gap-3 text-xs text-gray-200">
+                      <span>Permitir acionamento durante {label}</span>
+                      <input
+                        type="checkbox"
+                        checked={presentationRules[rule]}
+                        onChange={(e) => updatePresentationRule(rule, e.target.checked)}
+                        className="w-4 h-4 rounded text-amber-500 bg-gray-800 border-gray-600 focus:ring-amber-500"
+                      />
+                    </label>
+                  ))}
+                  <p className="text-[10px] text-gray-500">
+                    A mesma regra se aplica às cinco cadeiras; o backend decide se cada acionamento é aceito.
+                  </p>
+                </div>
+
+                <div className="pt-3 border-t border-white/5 space-y-2">
+                  {[
+                    ['allowChairPressWhilePaused', 'Permitir acionamento durante pausa'],
+                    ['allowChairPressAfterTimerExpired', 'Permitir acionamento após expiração do cronômetro'],
+                  ].map(([rule, label]) => (
+                    <label key={rule} className="flex items-center justify-between gap-3 text-xs text-gray-200">
+                      <span>{label}</span>
+                      <input
+                        type="checkbox"
+                        checked={presentationRules[rule]}
+                        onChange={(e) => updatePresentationRule(rule, e.target.checked)}
+                        className="w-4 h-4 rounded text-amber-500 bg-gray-800 border-gray-600 focus:ring-amber-500"
+                      />
+                    </label>
+                  ))}
                 </div>
               </div>
             </div>
