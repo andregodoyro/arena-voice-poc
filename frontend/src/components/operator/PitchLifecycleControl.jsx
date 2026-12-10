@@ -1,4 +1,4 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useRef } from 'react';
 import { 
   Play, 
   Pause,
@@ -44,9 +44,11 @@ const formatTime = (totalSeconds) => {
 export function PitchLifecycleControl() {
   const { 
     pitchState, 
+    currentEvent,
     currentProject, 
     transitionPitch, 
     resetPitch,
+    refreshPitchState,
     pausePitchTimer,
     resumePitchTimer,
     adjustPitchTimer 
@@ -57,6 +59,7 @@ export function PitchLifecycleControl() {
   const [isTimerActionLoading, setIsTimerActionLoading] = useState(false);
   const [actionError, setActionError] = useState(null);
   const [displayRemaining, setDisplayRemaining] = useState(0);
+  const expirySyncKeyRef = useRef(null);
 
   const currentStageName = pitchState?.stageName || pitchState?.stage || 'Waiting';
   const currentStageCode = typeof pitchState?.stageCode === 'number' ? pitchState.stageCode : 0;
@@ -78,22 +81,46 @@ export function PitchLifecycleControl() {
       : durationSeconds;
     const anchorRemaining = Math.max(0, serverRemaining);
     const anchorTime = Date.now();
+    const syncExpiry = () => {
+      const expiryKey = `${pitchState?.projectId || ''}:${currentStageName}:${pitchState?.stageStartedAt || ''}`;
+      if (expirySyncKeyRef.current === expiryKey) return;
+      expirySyncKeyRef.current = expiryKey;
+      refreshPitchState().catch((err) => {
+        console.error('[PitchControl] Falha ao sincronizar estado após expiração:', err);
+        setActionError(err.message || 'Falha ao sincronizar o estado após a expiração do cronômetro.');
+      });
+    };
 
     const tick = () => {
       if (isPaused) {
         setDisplayRemaining(Math.max(0, Math.round(anchorRemaining)));
+        if (anchorRemaining <= 0) syncExpiry();
         return;
       }
 
       const elapsedSec = (Date.now() - anchorTime) / 1000;
       const rem = Math.max(0, anchorRemaining - elapsedSec);
       setDisplayRemaining(Math.round(rem));
+      if (rem <= 0) {
+        syncExpiry();
+      } else {
+        expirySyncKeyRef.current = null;
+      }
     };
 
     tick();
     const interval = setInterval(tick, 250);
     return () => clearInterval(interval);
-  }, [durationSeconds, isPaused, pitchState?.remainingSeconds, isTimedStage]);
+  }, [
+    currentStageName,
+    durationSeconds,
+    isPaused,
+    isTimedStage,
+    pitchState?.projectId,
+    pitchState?.remainingSeconds,
+    pitchState?.stageStartedAt,
+    refreshPitchState,
+  ]);
 
   const handleTransition = async (targetStage) => {
     if (isTransitioning) return;
@@ -157,6 +184,20 @@ export function PitchLifecycleControl() {
 
   const isExpired = isTimedStage && displayRemaining <= 0;
   const isUrgent = isTimedStage && displayRemaining > 0 && displayRemaining <= 20;
+  const presentationRules = currentEvent?.presentationRules;
+  const configuredRules = [
+    ['Q&A', presentationRules?.enableQa],
+    ['Voting Open', presentationRules?.enableVotingOpen ?? presentationRules?.enableVotingStage],
+    ['Voting Closed', presentationRules?.enableVotingClosed ?? presentationRules?.enableVotingStage],
+  ];
+  const chairPressRules = [
+    ['Pitch', presentationRules?.allowChairPressDuringPitch],
+    ['Q&A', presentationRules?.allowChairPressDuringQa],
+    ['Voting Open', presentationRules?.allowChairPressDuringVotingOpen],
+    ['Voting Closed', presentationRules?.allowChairPressDuringVotingClosed],
+    ['Durante pausa', presentationRules?.allowChairPressWhilePaused],
+    ['Após expiração', presentationRules?.allowChairPressAfterTimerExpired],
+  ];
 
   return (
     <div className="glass-panel rounded-2xl p-5 border border-white/10 space-y-4">
@@ -332,6 +373,75 @@ export function PitchLifecycleControl() {
             )}
           </div>
         </div>
+      </div>
+
+      <div className="grid grid-cols-1 lg:grid-cols-2 gap-3">
+        <section className="p-3.5 rounded-xl bg-black/30 border border-white/5 space-y-3">
+          <div>
+            <h4 className="text-[11px] font-bold uppercase tracking-wider text-gray-300">
+              Configuração persistida do evento
+            </h4>
+            <p className="text-[10px] text-gray-500 mt-1">
+              Regras salvas em {currentEvent?.title || 'nenhum evento ativo'}.
+            </p>
+          </div>
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-x-4 gap-y-2 text-xs">
+            {configuredRules.map(([label, enabled]) => (
+              <div key={label} className="flex items-center justify-between gap-2 text-gray-300">
+                <span>{label}</span>
+                <span className={enabled ? 'text-emerald-300' : 'text-gray-500'}>
+                  {enabled === undefined ? 'Indisponível' : enabled ? 'Habilitado' : 'Desabilitado'}
+                </span>
+              </div>
+            ))}
+            {chairPressRules.map(([label, enabled]) => (
+              <div key={label} className="flex items-center justify-between gap-2 text-gray-300">
+                <span>Cadeira: {label}</span>
+                <span className={enabled ? 'text-emerald-300' : 'text-gray-500'}>
+                  {enabled === undefined ? 'Indisponível' : enabled ? 'Permitido' : 'Bloqueado'}
+                </span>
+              </div>
+            ))}
+          </div>
+        </section>
+
+        <section className="p-3.5 rounded-xl bg-black/30 border border-white/5 space-y-3">
+          <div>
+            <h4 className="text-[11px] font-bold uppercase tracking-wider text-gray-300">
+              Estado operacional efetivo
+            </h4>
+            <p className="text-[10px] text-gray-500 mt-1">
+              Estado autoritativo recebido do backend para {currentStageName}.
+            </p>
+          </div>
+          <div className="space-y-2 text-xs">
+            <div className="flex items-center justify-between gap-2 text-gray-300">
+              <span>Acionamento de cadeira</span>
+              <span className={pitchState?.canChairPress ? 'text-emerald-300' : 'text-amber-300'}>
+                {pitchState?.canChairPress === undefined
+                  ? 'Aguardando estado do servidor'
+                  : pitchState.canChairPress
+                  ? 'Permitido'
+                  : 'Bloqueado'}
+              </span>
+            </div>
+            <p className="text-gray-400">
+              {pitchState?.chairPressDenialReason || (
+                pitchState?.canChairPress === true
+                  ? 'O backend permite o acionamento neste momento.'
+                  : pitchState?.canChairPress === false
+                  ? 'Motivo do bloqueio indisponível.'
+                  : 'Aguardando motivo do backend.'
+              )}
+            </p>
+            <div className="flex items-center justify-between gap-2 text-gray-300">
+              <span>Votação operacional</span>
+              <span className={isVotingAllowed ? 'text-emerald-300' : 'text-gray-500'}>
+                {isVotingAllowed ? 'Liberada' : 'Bloqueada'}
+              </span>
+            </div>
+          </div>
+        </section>
       </div>
 
       {/* ── STEPPER VISUAL DE 6 ESTÁGIOS ─────────────────────────────────── */}

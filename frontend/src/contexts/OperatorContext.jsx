@@ -366,6 +366,10 @@ export function OperatorProvider({ children }) {
       isPaused: payload.isPaused ?? false,
       isExpired: payload.isExpired ?? false,
       isVotingAllowed: payload.isVotingAllowed ?? false,
+      canChairPress: payload.canChairPress ?? prev?.canChairPress,
+      chairPressDenialReason: payload.chairPressDenialReason !== undefined
+        ? payload.chairPressDenialReason
+        : prev?.chairPressDenialReason,
       projectId: payload.projectId || prev?.projectId,
     }));
 
@@ -429,6 +433,10 @@ export function OperatorProvider({ children }) {
       isPaused: payload.isPaused ?? prev?.isPaused,
       isExpired: payload.isExpired ?? prev?.isExpired,
       isVotingAllowed: payload.isVotingAllowed ?? prev?.isVotingAllowed,
+      canChairPress: payload.canChairPress ?? prev?.canChairPress,
+      chairPressDenialReason: payload.chairPressDenialReason !== undefined
+        ? payload.chairPressDenialReason
+        : prev?.chairPressDenialReason,
       pausedAt: payload.pausedAt ?? prev?.pausedAt,
     }));
   }, []);
@@ -601,6 +609,12 @@ export function OperatorProvider({ children }) {
     return result;
   }, []);
 
+  const refreshPitchState = useCallback(async () => {
+    const state = await pitchApi.getPitchState();
+    setPitchState(state);
+    return state;
+  }, []);
+
   // ── Despacho Autoritativo de Experiência do Stage (Fase P6) ────────────────
   const updateExperience = useCallback(async (payload) => {
     const result = await experienceApi.updateExperience(payload);
@@ -712,6 +726,7 @@ export function OperatorProvider({ children }) {
     mediaStatus,
     transitionPitch,
     resetPitch,
+    refreshPitchState,
     pausePitchTimer,
     resumePitchTimer,
     adjustPitchTimer,
