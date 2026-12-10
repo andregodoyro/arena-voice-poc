@@ -2,6 +2,7 @@ import React, { useState, useEffect } from 'react';
 import { Sparkles, Flame, Radio, Clock, Pause, AlertTriangle } from 'lucide-react';
 import { useStageTimer } from '../../hooks/useStageTimer';
 import { JudgeAvatar } from '../JudgeAvatar';
+import OperatorContext from '../../contexts/OperatorContext';
 
 /**
  * StageHUD — Camada 2D cênica e pública do Telão 3D.
@@ -24,6 +25,13 @@ export function StageHUD({
   jury = [],
 }) {
   const [eventLogoFailed, setEventLogoFailed] = useState(false);
+  const operatorContext = React.useContext(OperatorContext);
+  const refreshPitchState = operatorContext?.refreshPitchState;
+  const handleExpired = React.useCallback(() => {
+    refreshPitchState?.().catch((error) => {
+      console.error('[StageHUD] Falha ao confirmar expiração do cronômetro:', error);
+    });
+  }, [refreshPitchState]);
 
   // Mapeamento da banca de jurados por ChairId (1..5)
   const juryByChair = React.useMemo(() => {
@@ -44,7 +52,7 @@ export function StageHUD({
     isUrgent,
     isExpired,
     stageLabel,
-  } = useStageTimer(pitchState);
+  } = useStageTimer(pitchState, handleExpired);
 
   // Reseta o estado do logo caso o evento mude
   useEffect(() => {

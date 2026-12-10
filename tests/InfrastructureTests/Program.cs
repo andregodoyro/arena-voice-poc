@@ -31,6 +31,7 @@ public class Program
         await TestAuditEventWriterBatchingAndDrainingAsync();
         await TestEfCoreAuditEventsPersistenceAsync();
         await TestProjectMediaPersistenceAsync();
+        TestPitchSequenceInMemoryStore();
 
         Console.WriteLine("================================================================================");
         Console.WriteLine($"TOTAL DE ASSERÇÕES: {_passed + _failed} | APROVADAS: {_passed} | FALHAS: {_failed}");
@@ -245,6 +246,47 @@ public class Program
         await writer.StopAsync(CancellationToken.None);
 
         Assert(channel.Reader.Count == 0, "AuditEventWriter consumiu e drenou todos os eventos do canal");
+    }
+
+    private static void TestPitchSequenceInMemoryStore()
+    {
+        Console.WriteLine("\n[11] Testando sequência monotônica do pitch no modo memória...");
+        var store = new ArenaProjectStore();
+
+        var initial = store.GetPitchState();
+        Assert(initial.PitchSequence == 0, "Sequência inicial do pitch é zero");
+
+        var started = store.TransitionPitch(PitchStage.PitchRunning);
+        Assert(started.Success, "Transição para PitchRunning permanece válida");
+        var running = store.GetPitchState();
+        Assert(running.PitchSequence > initial.PitchSequence, "Transição incrementa sequência");
+
+        var paused = store.PausePitchTimer();
+        Assert(paused.Success, "Pausa em PitchRunning continua válida");
+        var pausedState = store.GetPitchState();
+        Assert(pausedState.PitchSequence > running.PitchSequence, "Pausa incrementa sequência");
+        Assert(pausedState.IsPaused, "Pausa mantém estado pausado");
+
+        var resumed = store.ResumePitchTimer();
+        Assert(resumed.Success, "Retomada após pausa continua válida");
+        var resumedState = store.GetPitchState();
+        Assert(resumedState.PitchSequence > pausedState.PitchSequence, "Retomada incrementa sequência");
+        Assert(!resumedState.IsPaused, "Retomada mantém estado não pausado");
+
+        var adjusted = store.AdjustPitchTimer(-resumedState.DurationSeconds);
+        Assert(adjusted.Success, "Ajuste negativo pode levar o estágio a zero");
+        var expiredState = store.GetPitchState();
+        Assert(expiredState.IsExpired, "Estado calculado permanece expirado após ajuste");
+        Assert(expiredState.PitchSequence > resumedState.PitchSequence, "Ajuste incrementa sequência");
+
+        var reset = store.ResetPitch();
+        Assert(reset.Success, "Reset para Waiting continua válido");
+        var resetState = store.GetPitchState();
+        Assert(resetState.PitchSequence > expiredState.PitchSequence, "Reset incrementa sequência");
+        Assert(resetState.Stage == PitchStage.Waiting, "Reset retorna ao estágio Waiting");
+
+        var afterReset = store.GetPitchState();
+        Assert(afterReset.PitchSequence == resetState.PitchSequence, "Consultas REST não incrementam sequência");
     }
 
     private static async Task TestProjectMediaPersistenceAsync()

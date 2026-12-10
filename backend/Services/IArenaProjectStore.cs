@@ -97,7 +97,8 @@ public record PitchStateDto(
     DateTimeOffset? RecoveredAt = null,
     DateTimeOffset? LastCheckpointAt = null,
     bool CanChairPress = false,
-    string? ChairPressDenialReason = null
+    string? ChairPressDenialReason = null,
+    long PitchSequence = 0
 );
 
 public record DeleteJudgeResult(

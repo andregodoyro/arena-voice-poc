@@ -1,4 +1,4 @@
-import { useState, useEffect } from 'react';
+import { useState, useEffect, useRef } from 'react';
 
 const STAGE_LABELS = {
   Waiting: 'Aguardando Início',
@@ -19,8 +19,9 @@ const STAGE_LABELS = {
  * - Reage imediatamente a extensões de tempo (+30s, +60s, +120s);
  * - Ticker suave a cada 200ms.
  */
-export function useStageTimer(pitchState) {
+export function useStageTimer(pitchState, onExpired) {
   const [remaining, setRemaining] = useState(0);
+  const expiryKeyRef = useRef(null);
 
   const stageName = pitchState?.stageName || pitchState?.stage || 'Waiting';
   const durationSeconds = Number(pitchState?.durationSeconds) || 0;
@@ -44,12 +45,30 @@ export function useStageTimer(pitchState) {
     const tick = () => {
       if (isPaused) {
         setRemaining(Math.max(0, Math.round(anchorRemaining)));
+        if (anchorRemaining <= 0) {
+          const expiryKey = `${pitchState?.projectId || ''}:${stageName}:${pitchState?.stageStartedAt || ''}:${pitchState?.pitchSequence ?? ''}`;
+          if (expiryKeyRef.current !== expiryKey) {
+            expiryKeyRef.current = expiryKey;
+            onExpired?.();
+          }
+        } else {
+          expiryKeyRef.current = null;
+        }
         return;
       }
 
       const elapsedSec = (Date.now() - anchorTime) / 1000;
       const currentRemaining = Math.max(0, Math.round(anchorRemaining - elapsedSec));
       setRemaining(currentRemaining);
+      if (currentRemaining <= 0) {
+        const expiryKey = `${pitchState?.projectId || ''}:${stageName}:${pitchState?.stageStartedAt || ''}:${pitchState?.pitchSequence ?? ''}`;
+        if (expiryKeyRef.current !== expiryKey) {
+          expiryKeyRef.current = expiryKey;
+          onExpired?.();
+        }
+      } else {
+        expiryKeyRef.current = null;
+      }
     };
 
     tick();
@@ -62,6 +81,9 @@ export function useStageTimer(pitchState) {
     isPaused,
     pitchState?.remainingSeconds,
     pitchState?.stageStartedAt,
+    pitchState?.projectId,
+    pitchState?.pitchSequence,
+    onExpired,
     isTimedStage,
   ]);
 

@@ -13,6 +13,7 @@ public class ActiveSessionState
     public bool IsPaused { get; set; } = false;
     public DateTimeOffset? PausedAt { get; set; }
     public double TotalPausedSeconds { get; set; } = 0.0;
+    public long PitchSequence { get; set; } = 0;
 
     // Milestone 4B: Estado das 5 cadeiras físicas da Arena
     public int[] TurnedChairs { get; set; } = Array.Empty<int>();

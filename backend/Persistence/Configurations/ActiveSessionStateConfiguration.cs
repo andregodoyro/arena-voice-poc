@@ -28,6 +28,7 @@ public class ActiveSessionStateConfiguration : IEntityTypeConfiguration<ActiveSe
         builder.Property(s => s.IsPaused).HasColumnName("is_paused").IsRequired();
         builder.Property(s => s.PausedAt).HasColumnName("paused_at");
         builder.Property(s => s.TotalPausedSeconds).HasColumnName("total_paused_seconds").IsRequired();
+        builder.Property(s => s.PitchSequence).HasColumnName("pitch_sequence").IsRequired().HasDefaultValue(0L);
 
         // PostgreSQL Array nativo (int[]) para as cadeiras físicas ativas (Milestone 4B)
         builder.Property(s => s.TurnedChairs)

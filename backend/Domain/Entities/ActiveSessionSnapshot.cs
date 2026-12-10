@@ -27,5 +27,6 @@ public record ActiveSessionSnapshot(
     string StandbyPreset = "welcome",
     string StandbyHeadline = "BEM-VINDO À ARENA VOICE",
     string StandbySubtext = "As apresentações ao vivo começarão em instantes.",
-    string ExperiencePolicyJson = "{}"
+    string ExperiencePolicyJson = "{}",
+    long PitchSequence = 0
 );

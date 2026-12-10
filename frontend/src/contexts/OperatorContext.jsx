@@ -80,6 +80,21 @@ export function OperatorProvider({ children }) {
   const pendingCameraPoseRef = React.useRef(null);
   const cameraThrottleTimerRef = React.useRef(null);
   const lastCameraSentAtRef = React.useRef(0);
+  const pitchSequenceRef = React.useRef(0);
+
+  const getPitchSequence = (state) => {
+    const sequence = Number(state?.pitchSequence);
+    return Number.isFinite(sequence) ? sequence : 0;
+  };
+
+  const applyPitchStateIfCurrent = useCallback((nextState) => {
+    if (!nextState) return false;
+    const nextSequence = getPitchSequence(nextState);
+    if (nextSequence < pitchSequenceRef.current) return false;
+    pitchSequenceRef.current = nextSequence;
+    setPitchState(nextState);
+    return true;
+  }, []);
 
   const turnChair = useCallback((chairId, source = 'SIGNALR') => {
     if (turnedChairsRef.current.has(chairId)) return;
@@ -148,7 +163,7 @@ export function OperatorProvider({ children }) {
 
       // Sincroniza máquina de estados do pitch (Milestone 3B)
       if (stateData?.pitchState) {
-        setPitchState(stateData.pitchState);
+        applyPitchStateIfCurrent(stateData.pitchState);
       }
 
       // Sincroniza estado autoritativo da Experiência do Stage (Fase P6)
@@ -243,7 +258,7 @@ export function OperatorProvider({ children }) {
     } finally {
       if (showLoading) setLoading(false);
     }
-  }, [canOperate]);
+  }, [canOperate, applyPitchStateIfCurrent]);
 
   const refresh = useCallback(() => {
     return fetchOperationalData(false);
@@ -352,6 +367,9 @@ export function OperatorProvider({ children }) {
   // ── Sincronização em Tempo Real (Milestone 3B: Pitch Lifecycle Engine) ──
   const handlePitchStageChanged = useCallback((payload) => {
     if (!payload) return;
+    const nextSequence = Number(payload.pitchSequence);
+    if (Number.isFinite(nextSequence) && nextSequence < pitchSequenceRef.current) return;
+    if (Number.isFinite(nextSequence)) pitchSequenceRef.current = nextSequence;
     const stageName = payload.stage || payload.currentStage;
     console.log('[OperatorContext] Sincronizando novo estágio do pitch:', stageName);
 
@@ -371,6 +389,7 @@ export function OperatorProvider({ children }) {
         ? payload.chairPressDenialReason
         : prev?.chairPressDenialReason,
       projectId: payload.projectId || prev?.projectId,
+      pitchSequence: payload.pitchSequence ?? prev?.pitchSequence,
     }));
 
     if (stageName === 'Waiting' || payload.source === 'RESET') {
@@ -424,6 +443,9 @@ export function OperatorProvider({ children }) {
   // ── Sincronização em Tempo Real (Milestone 3C: Timers, Pause, Resume, AddTime) ──
   const handlePitchTimerUpdated = useCallback((payload) => {
     if (!payload) return;
+    const nextSequence = Number(payload.pitchSequence);
+    if (Number.isFinite(nextSequence) && nextSequence < pitchSequenceRef.current) return;
+    if (Number.isFinite(nextSequence)) pitchSequenceRef.current = nextSequence;
     console.log('[OperatorContext] Sincronizando atualização do timer do pitch:', payload);
 
     setPitchState((prev) => ({
@@ -438,6 +460,7 @@ export function OperatorProvider({ children }) {
         ? payload.chairPressDenialReason
         : prev?.chairPressDenialReason,
       pausedAt: payload.pausedAt ?? prev?.pausedAt,
+      pitchSequence: payload.pitchSequence ?? prev?.pitchSequence,
     }));
   }, []);
 
@@ -577,14 +600,19 @@ export function OperatorProvider({ children }) {
   const pausePitchTimer = useCallback(async () => {
     const result = await pitchApi.pauseTimer();
     if (result) {
-      setPitchState((prev) => ({
-        ...prev,
-        isPaused: result.isPaused ?? true,
-        remainingSeconds: result.remainingSeconds ?? prev?.remainingSeconds,
-        isExpired: result.isExpired ?? prev?.isExpired,
-        isVotingAllowed: result.isVotingAllowed ?? prev?.isVotingAllowed,
-        pausedAt: result.pausedAt ?? prev?.pausedAt,
-      }));
+      const nextSequence = Number(result.pitchSequence);
+      if (!Number.isFinite(nextSequence) || nextSequence >= pitchSequenceRef.current) {
+        if (Number.isFinite(nextSequence)) pitchSequenceRef.current = nextSequence;
+        setPitchState((prev) => ({
+          ...prev,
+          isPaused: result.isPaused ?? true,
+          remainingSeconds: result.remainingSeconds ?? prev?.remainingSeconds,
+          isExpired: result.isExpired ?? prev?.isExpired,
+          isVotingAllowed: result.isVotingAllowed ?? prev?.isVotingAllowed,
+          pausedAt: result.pausedAt ?? prev?.pausedAt,
+          pitchSequence: result.pitchSequence ?? prev?.pitchSequence,
+        }));
+      }
     }
     return result;
   }, []);
@@ -592,28 +620,37 @@ export function OperatorProvider({ children }) {
   const resumePitchTimer = useCallback(async () => {
     const result = await pitchApi.resumeTimer();
     if (result) {
-      setPitchState((prev) => ({
-        ...prev,
-        isPaused: result.isPaused ?? false,
-        remainingSeconds: result.remainingSeconds ?? prev?.remainingSeconds,
-        isExpired: result.isExpired ?? prev?.isExpired,
-        isVotingAllowed: result.isVotingAllowed ?? prev?.isVotingAllowed,
-        pausedAt: null,
-      }));
+      const nextSequence = Number(result.pitchSequence);
+      if (!Number.isFinite(nextSequence) || nextSequence >= pitchSequenceRef.current) {
+        if (Number.isFinite(nextSequence)) pitchSequenceRef.current = nextSequence;
+        setPitchState((prev) => ({
+          ...prev,
+          isPaused: result.isPaused ?? false,
+          remainingSeconds: result.remainingSeconds ?? prev?.remainingSeconds,
+          isExpired: result.isExpired ?? prev?.isExpired,
+          isVotingAllowed: result.isVotingAllowed ?? prev?.isVotingAllowed,
+          pausedAt: null,
+          pitchSequence: result.pitchSequence ?? prev?.pitchSequence,
+        }));
+      }
     }
     return result;
   }, []);
 
   const adjustPitchTimer = useCallback(async (seconds) => {
     const result = await pitchApi.adjustTimer(seconds);
+    const nextSequence = Number(result?.pitchSequence);
+    if (Number.isFinite(nextSequence) && nextSequence >= pitchSequenceRef.current) {
+      pitchSequenceRef.current = nextSequence;
+    }
     return result;
   }, []);
 
   const refreshPitchState = useCallback(async () => {
     const state = await pitchApi.getPitchState();
-    setPitchState(state);
+    applyPitchStateIfCurrent(state);
     return state;
-  }, []);
+  }, [applyPitchStateIfCurrent]);
 
   // ── Despacho Autoritativo de Experiência do Stage (Fase P6) ────────────────
   const updateExperience = useCallback(async (payload) => {

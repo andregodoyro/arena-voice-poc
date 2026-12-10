@@ -2005,6 +2005,7 @@ app.MapPost("/api/projects/{id}/select", async (string id, IArenaProjectStore st
         isVotingAllowed = activePitch.IsVotingAllowed,
         canChairPress = activePitch.CanChairPress,
         chairPressDenialReason = activePitch.ChairPressDenialReason,
+        pitchSequence = activePitch.PitchSequence,
         timestamp = DateTimeOffset.UtcNow
     });
 
@@ -2092,6 +2093,7 @@ app.MapPost("/api/pitch/transition", async (PitchTransitionDto dto, IArenaProjec
         isVotingAllowed = state.IsVotingAllowed,
         canChairPress = state.CanChairPress,
         chairPressDenialReason = state.ChairPressDenialReason,
+        pitchSequence = state.PitchSequence,
         timestamp = DateTimeOffset.UtcNow
     });
 
@@ -2120,6 +2122,7 @@ app.MapPost("/api/pitch/transition", async (PitchTransitionDto dto, IArenaProjec
         isVotingAllowed = state.IsVotingAllowed,
         canChairPress = state.CanChairPress,
         chairPressDenialReason = state.ChairPressDenialReason,
+        pitchSequence = state.PitchSequence,
         allowedTransitions = state.AllowedTransitions,
         archivedRound = result.ArchivedRound != null ? RoundDto.FromEntity(result.ArchivedRound) : null
     });
@@ -2202,6 +2205,7 @@ app.MapPost("/api/pitch/timer/pause", async (IArenaProjectStore store, IHubConte
         isVotingAllowed = state.IsVotingAllowed,
         canChairPress = state.CanChairPress,
         chairPressDenialReason = state.ChairPressDenialReason,
+        pitchSequence = state.PitchSequence,
         timestamp = DateTimeOffset.UtcNow
     });
 
@@ -2213,7 +2217,8 @@ app.MapPost("/api/pitch/timer/pause", async (IArenaProjectStore store, IHubConte
         durationSeconds = state.DurationSeconds,
         remainingSeconds = state.RemainingSeconds,
         isExpired = state.IsExpired,
-        isVotingAllowed = state.IsVotingAllowed
+        isVotingAllowed = state.IsVotingAllowed,
+        pitchSequence = state.PitchSequence
     });
 }).RequireAuthorization(EndpointSecurityExtensions.PolicyOperatorOrAdmin);
 
@@ -2240,6 +2245,7 @@ app.MapPost("/api/pitch/timer/resume", async (IArenaProjectStore store, IHubCont
         isVotingAllowed = state.IsVotingAllowed,
         canChairPress = state.CanChairPress,
         chairPressDenialReason = state.ChairPressDenialReason,
+        pitchSequence = state.PitchSequence,
         timestamp = DateTimeOffset.UtcNow
     });
 
@@ -2250,7 +2256,8 @@ app.MapPost("/api/pitch/timer/resume", async (IArenaProjectStore store, IHubCont
         durationSeconds = state.DurationSeconds,
         remainingSeconds = state.RemainingSeconds,
         isExpired = state.IsExpired,
-        isVotingAllowed = state.IsVotingAllowed
+        isVotingAllowed = state.IsVotingAllowed,
+        pitchSequence = state.PitchSequence
     });
 }).RequireAuthorization(EndpointSecurityExtensions.PolicyOperatorOrAdmin);
 
@@ -2282,6 +2289,7 @@ app.MapPost("/api/pitch/timer/adjust", async (AdjustPitchTimerDto dto, IArenaPro
         isVotingAllowed = state.IsVotingAllowed,
         canChairPress = state.CanChairPress,
         chairPressDenialReason = state.ChairPressDenialReason,
+        pitchSequence = state.PitchSequence,
         timestamp = DateTimeOffset.UtcNow
     });
 
@@ -2293,7 +2301,8 @@ app.MapPost("/api/pitch/timer/adjust", async (AdjustPitchTimerDto dto, IArenaPro
         remainingSeconds = state.RemainingSeconds,
         isPaused = state.IsPaused,
         isExpired = state.IsExpired,
-        isVotingAllowed = state.IsVotingAllowed
+        isVotingAllowed = state.IsVotingAllowed,
+        pitchSequence = state.PitchSequence
     });
 }).RequireAuthorization(EndpointSecurityExtensions.PolicyOperatorOrAdmin);
 

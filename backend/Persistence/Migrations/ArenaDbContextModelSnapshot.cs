@@ -87,6 +87,12 @@ namespace ArenaVoicePocBackend.Persistence.Migrations
                         .HasColumnType("timestamp with time zone")
                         .HasColumnName("paused_at");
 
+                    b.Property<long>("PitchSequence")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("bigint")
+                        .HasDefaultValue(0L)
+                        .HasColumnName("pitch_sequence");
+
                     b.Property<int>("PitchStage")
                         .HasColumnType("integer")
                         .HasColumnName("pitch_stage");

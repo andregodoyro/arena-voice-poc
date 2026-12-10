@@ -30,6 +30,7 @@ public class ArenaProjectStore : IArenaProjectStore
     private DateTimeOffset? _timerPausedAt = null;
     private double _totalPausedSeconds = 0.0;
     private DateTimeOffset _lastUpdated = DateTimeOffset.UtcNow;
+    private long _pitchSequence = 0;
 
     // Histórico de Rodadas (Milestone 3D) — In-memory
     private readonly List<Round> _roundHistory = new();
@@ -319,6 +320,7 @@ public class ArenaProjectStore : IArenaProjectStore
                 _isTimerPaused = false;
                 _timerPausedAt = null;
                 _totalPausedSeconds = 0.0;
+                IncrementPitchSequenceUnderLock();
                 _isCurrentRoundArchived = false;
                 _hasReachedVoting = false;
                 _currentRoundStartedAt = NextStateTimestamp(_lastUpdated);
@@ -350,6 +352,7 @@ public class ArenaProjectStore : IArenaProjectStore
             _currentProjectId = projectId;
             _currentEventId = nextProject.EventId;
             _pitchStage = PitchStage.Waiting;
+            IncrementPitchSequenceUnderLock();
             _pitchStageStartedAt = DateTimeOffset.UtcNow;
             _stageDurationSeconds = 0;
             _isTimerPaused = false;
@@ -423,6 +426,12 @@ public class ArenaProjectStore : IArenaProjectStore
         }
     }
 
+    private void IncrementPitchSequenceUnderLock()
+    {
+        _pitchSequence = checked(_pitchSequence + 1);
+        _lastUpdated = NextStateTimestamp(_lastUpdated);
+    }
+
     private static DateTimeOffset NextStateTimestamp(DateTimeOffset current)
     {
         var now = DateTimeOffset.UtcNow;
@@ -487,6 +496,7 @@ public class ArenaProjectStore : IArenaProjectStore
             _currentEventId = targetEvent.Id;
             _currentProjectId = null;
             _pitchStage = PitchStage.Waiting;
+            IncrementPitchSequenceUnderLock();
             _pitchStageStartedAt = DateTimeOffset.UtcNow;
             _stageDurationSeconds = 0;
             _isTimerPaused = false;
@@ -541,6 +551,7 @@ public class ArenaProjectStore : IArenaProjectStore
                 _currentEventId = null;
                 _currentProjectId = null;
                 _pitchStage = PitchStage.Waiting;
+                IncrementPitchSequenceUnderLock();
                 _pitchStageStartedAt = DateTimeOffset.UtcNow;
                 _stageDurationSeconds = 0;
                 _isTimerPaused = false;
@@ -751,7 +762,8 @@ public class ArenaProjectStore : IArenaProjectStore
                 isVotingAllowed,
                 allowed,
                 CanChairPress: chairPressDenialReason is null,
-                ChairPressDenialReason: chairPressDenialReason
+                ChairPressDenialReason: chairPressDenialReason,
+                PitchSequence: _pitchSequence
             );
         }
     }
@@ -863,6 +875,7 @@ public class ArenaProjectStore : IArenaProjectStore
 
             _pitchStage = targetStage;
             _pitchStageStartedAt = DateTimeOffset.UtcNow;
+            IncrementPitchSequenceUnderLock();
 
             if (targetStage == PitchStage.VotingOpen)
             {
@@ -928,6 +941,7 @@ public class ArenaProjectStore : IArenaProjectStore
 
             var resetAt = NextStateTimestamp(_lastUpdated);
             _pitchStage = PitchStage.Waiting;
+            IncrementPitchSequenceUnderLock();
             _pitchStageStartedAt = resetAt;
             _stageDurationSeconds = 0;
             _isTimerPaused = false;
@@ -967,7 +981,7 @@ public class ArenaProjectStore : IArenaProjectStore
 
             _isTimerPaused = true;
             _timerPausedAt = DateTimeOffset.UtcNow;
-            _lastUpdated = DateTimeOffset.UtcNow;
+            IncrementPitchSequenceUnderLock();
 
             var state = GetPitchState();
             return new PitchTimerActionResult(true, true, _timerPausedAt, state.RemainingSeconds, _stageDurationSeconds);
@@ -992,7 +1006,7 @@ public class ArenaProjectStore : IArenaProjectStore
 
             _isTimerPaused = false;
             _timerPausedAt = null;
-            _lastUpdated = DateTimeOffset.UtcNow;
+            IncrementPitchSequenceUnderLock();
 
             var state = GetPitchState();
             return new PitchTimerActionResult(true, false, null, state.RemainingSeconds, _stageDurationSeconds);
@@ -1010,7 +1024,7 @@ public class ArenaProjectStore : IArenaProjectStore
             }
 
             _stageDurationSeconds = Math.Max(0, _stageDurationSeconds + addSeconds);
-            _lastUpdated = DateTimeOffset.UtcNow;
+            IncrementPitchSequenceUnderLock();
 
             var state = GetPitchState();
             return new PitchTimerActionResult(true, _isTimerPaused, _timerPausedAt, state.RemainingSeconds, _stageDurationSeconds);

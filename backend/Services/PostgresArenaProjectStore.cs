@@ -37,6 +37,7 @@ public class PostgresArenaProjectStore : IArenaProjectStore
     private DateTimeOffset? _timerPausedAt = null;
     private double _totalPausedSeconds = 0.0;
     private DateTimeOffset _lastUpdated = DateTimeOffset.UtcNow;
+    private long _pitchSequence = 0;
 
     // Metadados operacionais de Crash Recovery (Milestone 4B)
     private bool _recoveredFromCrash = false;
@@ -100,19 +101,26 @@ public class PostgresArenaProjectStore : IArenaProjectStore
             StandbyPreset: _standbyPreset,
             StandbyHeadline: _standbyHeadline,
             StandbySubtext: _standbySubtext,
-            ExperiencePolicyJson: ExperienceRuleEngine.SerializePolicy(_experiencePolicy)
+            ExperiencePolicyJson: ExperienceRuleEngine.SerializePolicy(_experiencePolicy),
+            PitchSequence: _pitchSequence
         );
     }
 
     private void PersistSnapshot(ActiveSessionSnapshot snapshot)
     {
         var now = DateTimeOffset.UtcNow;
+        var applied = false;
         lock (_dbPersistenceLock)
         {
             using var context = _contextFactory.CreateDbContext();
-            UpsertSnapshotEntity(context, snapshot, now);
-            context.SaveChanges();
+            applied = UpsertSnapshotEntity(context, snapshot, now);
+            if (applied)
+            {
+                context.SaveChanges();
+            }
         }
+
+        if (!applied) return;
 
         lock (_contextLock)
         {
@@ -122,7 +130,7 @@ public class PostgresArenaProjectStore : IArenaProjectStore
         PublishRecoveryCheckpoint(snapshot, now);
     }
 
-    private static void UpsertSnapshotEntity(
+    private static bool UpsertSnapshotEntity(
         ArenaDbContext context,
         ActiveSessionSnapshot snapshot,
         DateTimeOffset checkpointAt)
@@ -132,6 +140,10 @@ public class PostgresArenaProjectStore : IArenaProjectStore
         {
             entity = new ActiveSessionState { SingletonId = snapshot.SingletonId };
             context.ActiveSessionState.Add(entity);
+        }
+        else if (entity.PitchSequence > snapshot.PitchSequence)
+        {
+            return false;
         }
 
         entity.CurrentEventId = snapshot.CurrentEventId;
@@ -154,6 +166,8 @@ public class PostgresArenaProjectStore : IArenaProjectStore
         entity.StandbySubtext = snapshot.StandbySubtext;
         entity.ExperiencePolicyJson = snapshot.ExperiencePolicyJson;
         entity.LastUpdated = snapshot.LastUpdated;
+        entity.PitchSequence = snapshot.PitchSequence;
+        return true;
     }
 
     private void PublishRecoveryCheckpoint(ActiveSessionSnapshot snapshot, DateTimeOffset checkpointAt)
@@ -325,6 +339,7 @@ public class PostgresArenaProjectStore : IArenaProjectStore
                     _pitchStage = session.PitchStage;
                     _pitchStageStartedAt = session.PitchStageStartedAt;
                     _stageDurationSeconds = session.CurrentStageDurationSeconds;
+                    _pitchSequence = session.PitchSequence;
                     _isTimerPaused = true;
                     _timerPausedAt = now;
 
@@ -345,6 +360,7 @@ public class PostgresArenaProjectStore : IArenaProjectStore
                     _interruptedStage = session.PitchStage;
                     _recoveredAt = now;
                     _lastCheckpointAt = now;
+                    _pitchSequence = checked(_pitchSequence + 1);
 
                     // Marca para persistir o novo estado congelado no banco
                     postRecoverySnapshot = CreateSnapshotUnderLock();
@@ -355,6 +371,7 @@ public class PostgresArenaProjectStore : IArenaProjectStore
                     _pitchStage = session.PitchStage;
                     _pitchStageStartedAt = session.PitchStageStartedAt;
                     _stageDurationSeconds = session.CurrentStageDurationSeconds;
+                    _pitchSequence = session.PitchSequence;
                     _isTimerPaused = session.IsPaused;
                     _timerPausedAt = session.PausedAt;
                     _totalPausedSeconds = session.TotalPausedSeconds;
@@ -2024,6 +2041,12 @@ public class PostgresArenaProjectStore : IArenaProjectStore
         }
     }
 
+    private void IncrementPitchSequenceUnderLock()
+    {
+        _pitchSequence = checked(_pitchSequence + 1);
+        _lastUpdated = NextStateTimestamp(_lastUpdated);
+    }
+
     private DateTimeOffset NextStateTimestamp(DateTimeOffset current)
     {
         var now = DateTimeOffset.UtcNow;
@@ -2196,7 +2219,8 @@ public class PostgresArenaProjectStore : IArenaProjectStore
                 _recoveredAt,
                 _lastCheckpointAt,
                 chairPressDenialReason is null,
-                chairPressDenialReason
+                chairPressDenialReason,
+                _pitchSequence
             );
         }
     }
@@ -2304,6 +2328,7 @@ public class PostgresArenaProjectStore : IArenaProjectStore
 
             nextStageAt = DateTimeOffset.UtcNow;
             var nextStateAt = NextStateTimestamp(_lastUpdated);
+            _pitchSequence = checked(_pitchSequence + 1);
             var roundVersion = _lastUpdated;
             var isInterruptionReset = previousStage == PitchStage.PitchRunning && targetStage == PitchStage.Waiting;
 
@@ -2478,6 +2503,7 @@ public class PostgresArenaProjectStore : IArenaProjectStore
             }
 
             var resetAt = NextStateTimestamp(_lastUpdated);
+            _pitchSequence = checked(_pitchSequence + 1);
             var snapshot = CreateLifecycleSnapshot(
                 _currentEventId,
                 _currentProjectId,
@@ -2541,6 +2567,7 @@ public class PostgresArenaProjectStore : IArenaProjectStore
             _isTimerPaused = true;
             _timerPausedAt = DateTimeOffset.UtcNow;
             _lastUpdated = DateTimeOffset.UtcNow;
+            _pitchSequence = checked(_pitchSequence + 1);
 
             snapshotToPersist = CreateSnapshotUnderLock();
             result = new PitchTimerActionResult(true, true, _timerPausedAt, CalculateRemainingSeconds(), _stageDurationSeconds);
@@ -2590,6 +2617,7 @@ public class PostgresArenaProjectStore : IArenaProjectStore
             _isTimerPaused = false;
             _timerPausedAt = null;
             _lastUpdated = DateTimeOffset.UtcNow;
+            _pitchSequence = checked(_pitchSequence + 1);
 
             snapshotToPersist = CreateSnapshotUnderLock();
             result = new PitchTimerActionResult(true, false, null, CalculateRemainingSeconds(), _stageDurationSeconds);
@@ -2630,6 +2658,7 @@ public class PostgresArenaProjectStore : IArenaProjectStore
         {
             _stageDurationSeconds = Math.Max(0, _stageDurationSeconds + addSeconds);
             _lastUpdated = DateTimeOffset.UtcNow;
+            _pitchSequence = checked(_pitchSequence + 1);
 
             snapshot = CreateSnapshotUnderLock();
             result = new PitchTimerActionResult(true, _isTimerPaused, _timerPausedAt, CalculateRemainingSeconds(), _stageDurationSeconds);
